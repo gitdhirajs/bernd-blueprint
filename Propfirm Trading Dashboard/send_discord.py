@@ -1542,6 +1542,13 @@ def compute_events(scan: Dict, prev: Dict) -> Dict:
             rec.update({k: v for k, v in extra.items() if v is not None})
         cancelled.append(rec)
 
+    if "goat_hero" in (scan.get("account") or {}):
+        # A withheld chart must not generate a mystery fill or close mention.
+        eligible_ids = set(prev.get("hero_announced_orders", []))
+        fills = {pid: f for pid, f in fills.items() if pid in eligible_ids}
+        closed = [h for h in closed if h.get("id") in eligible_ids]
+        cancelled = [h for h in cancelled if h.get("id") in eligible_ids]
+
     partials = _partial_events(scan, ids_prev, pos_by_id, hist_by_id)
     # A partial and the runner's close in the same run (or before a failed
     # post was retried): the partial line must not tell the user to move the

@@ -1,0 +1,14 @@
+# GOAT Instant HERO, USD. A separate ledger keeps prior profile orders out.
+prop_firm:
+  enabled: true
+  account_size: 5000
+  max_daily_loss_usd: 150
+  max_total_loss_usd: 250
+  profit_target_pct: 0
+  model: goat_hero
+risk:
+  risk_per_trade_pct: 0.25
+  reduced_risk_pct: 0.125
+  max_risk_per_trade_pct: 0.25
+  max_total_loss_pct: 5.0
+
