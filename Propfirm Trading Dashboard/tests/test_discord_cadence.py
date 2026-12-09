@@ -345,6 +345,13 @@ def _live(monkeypatch, tmp_path, sc, now, ok=True):
 
 def test_live_path_posts_status_then_pings_first_signal_only(monkeypatch, tmp_path):
     import json
+    from types import SimpleNamespace
+    def chart(*args, **kwargs):
+        path = tmp_path / "signal.png"
+        path.write_bytes(b"chart fixture")
+        return str(path)
+    monkeypatch.setattr(sd, "draw_chart", SimpleNamespace(generate_chart=chart))
+
     sc = scan(signals=[signal(pid="P1"), signal(sym="GBPUSD=X", entry=1.3, stop=1.29, pid="P2")],
               pending=[order("P1"), order("P2", sym="GBPUSD=X")])
     rc, calls = _live(monkeypatch, tmp_path, sc, "2026-09-27T10:17:00Z")
@@ -375,3 +382,25 @@ def test_kill_switch_cadence_off_posts_every_run(monkeypatch):
     assert run(sc, st, utc("2026-09-27T10:17:00"))[0] is None
     monkeypatch.setenv("BP_DISCORD_CADENCE", "0")
     assert run(sc, st, utc("2026-09-27T10:17:00"))[0] == "always"
+
+def test_fundingpips_alert_delivery(monkeypatch, tmp_path):
+    monkeypatch.setattr(sd, "draw_chart", None)
+    def send(sc, hour):
+        rc, messages = _live(monkeypatch, tmp_path, sc, "2026-09-27T" + hour + ":00Z")
+        assert rc == 0
+        return messages
+    signal_scan = scan(signals=[signal(pid="P1")], pending=[order("P1")])
+    assert all(m["user_id"] is None for m in send(signal_scan, "12:00"))
+    assert send(signal_scan, "13:00") == []
+    filled = scan(positions=[order("P1", status="active")], fills=["P1"])
+    messages = send(filled, "14:00")
+    assert messages[0]["user_id"] == "42" and "FILLED" in messages[0]["content"]
+    assert all("Account Equity" not in m["content"] for m in messages)
+    assert send(filled, "15:00") == []
+    closed = scan(history=[order("P1", status="closed", close_reason="stop_loss")])
+    messages = send(closed, "21:45")
+    assert messages[0]["user_id"] == "42" and "CLOSED" in messages[0]["content"]
+    summary = [m for m in messages if "Account Equity" in m["content"]]
+    assert len(summary) == 1 and summary[0]["user_id"] is None
+    assert sum(m["user_id"] is not None for m in messages) == 1
+    assert send(closed, "22:45") == []

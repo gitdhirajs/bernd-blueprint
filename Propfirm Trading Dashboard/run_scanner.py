@@ -11,6 +11,7 @@ import sys
 import os
 import time
 import atexit
+import goat_hero
 import json
 import yaml
 import logging
@@ -281,6 +282,7 @@ DASHBOARD_FILE      = SCRIPT_DIR / "dashboard.html"
 # The allcoins config is an OVERRIDE layer deep-merged over BP_config.yaml so
 # all the Phase 1-46 methodology settings stay DRY in one place.
 PROFILES = {
+    "goat_hero": {"config": "BP_config_goat_hero.yaml", "suffix": "_goat_hero"},
     "fundingpips": {"config": "BP_config.yaml",           "suffix": ""},
     "allcoins":    {"config": "BP_config_allcoins.yaml",  "suffix": "_allcoins"},
     # Broad "scan everything" evaluation track (stocks + commodities + softs +
@@ -319,7 +321,7 @@ def _apply_profile() -> None:
     global PROFILE_NAME, PROFILE_SUFFIX, PROFILE_CONFIG
     global SCAN_RESULTS_FILE, SCAN_HISTORY_FILE, PAPER_STATE_FILE, LOCK_FILE
 
-    name = "fundingpips"
+    name = "goat_hero"
     if "--profile" in sys.argv:
         try:
             name = sys.argv[sys.argv.index("--profile") + 1].lower()
@@ -1281,7 +1283,9 @@ def scan_all_markets(
     _fixed_lot_mode = bool(_risk_cfg.get("fixed_lot_mode", False))
     _fixed_lot_mult = float(_risk_cfg.get("fixed_lot_multiplier", 1.0))
     _max_risk_usd = (_account_size * float(_max_risk_pct) / 100.0) if _max_risk_pct else None
-    for s in signals:
+    hero = config.get("prop_firm", {}).get("model") == "goat_hero"
+    account_snapshot = goat_hero.snapshot() if hero else {}
+    for s in ([] if hero else signals):
         ac    = s.get("asset_class", "")
         sname = s.get("display_name") or s.get("symbol", "")
         spec  = dict(specs_class.get(ac, {}))
@@ -1349,8 +1353,25 @@ def scan_all_markets(
         key=lambda x: float((x.get("qualifier_scores") or {}).get("composite", 0) or 0),
         reverse=True,
     )
+    prior_hero = goat_hero.prior_alerts(STATE_DIR / f"discord_state{PROFILE_SUFFIX}.json") if hero else set()
+    retry_watch = {p.setup_key: p.id for p in trader.positions.values()
+                   if hero and p.status.value == "pending" and p.position_size == 0
+                   and p.setup_key not in prior_hero}
+    # A pending limit or an open trade owns the one HERO slot until it resolves.
     for s in _ranked_signals:
-        if not s.get("lot_size"):
+        if hero:
+            s.update(hero=True, paper_trade_id=None, lot_size=None)
+            if s.get("setup_key") in retry_watch and goat_hero.watch_levels(s):
+                s.update(hero_watch=True, paper_trade_id=retry_watch[s["setup_key"]])
+                continue
+            if (trader.positions or auto_traded or not s.get("setup_key")
+                    or s["setup_key"] in prior_hero):
+                continue
+            s["sizing_note"] = goat_hero.size(s, account_snapshot, trader.positions.values())
+            if not account_snapshot and goat_hero.watch_levels(s):
+                # Zero notional: use paper bar replay for entry/SL/TP, never imply a broker fill.
+                s["hero_watch"] = True
+        if not s.get("lot_size") and not s.get("hero_watch"):
             s["paper_trade_id"] = None
             continue
         _comp = float((s.get("qualifier_scores") or {}).get("composite", 0) or 0)
@@ -1379,7 +1400,7 @@ def scan_all_markets(
         if pos_id:
             auto_traded += 1
             s["paper_trade_id"] = pos_id
-            _tier = "MIN-lot CAUTION" if s.get("sizing_tier") == "caution_min" else "1% TAKE"
+            _tier = "MIN-lot CAUTION" if s.get("sizing_tier") == "caution_min" else ("HERO" if hero else "1% TAKE")
             _ot = trader.positions[pos_id].order_type if pos_id in trader.positions else "limit"
             print(f"  {MAGENTA}-> Paper {_ot} order placed ({_tier}): {s.get('display_name')} "
                   f"{s.get('lot_size')} lots ({pos_id}){RESET}")
@@ -1390,6 +1411,9 @@ def scan_all_markets(
 
     # Build the results payload
     account_summary = trader.get_account_summary()
+    if hero:
+        account_summary["goat_hero"] = {k:v for k,v in account_snapshot.items()
+                                        if k not in ("contracts","account_key","busy_symbols")}
     open_positions  = trader.get_open_positions()
     pending_orders  = trader.get_pending_orders()
     trade_history   = trader.get_trade_history(limit=100)
@@ -1717,6 +1741,17 @@ def main():
         source = "BP_config.yaml" if config.get("watchlist") else "FULL_WATCHLIST (config empty)"
         logger.info(f"Using watchlist from {source} ({len(watchlist)} symbols)")
 
+    if "--symbols" in sys.argv:
+        # A targeted first pass may only run on a fresh ledger: existing orders
+        # require their full replay data even when checking a different symbol.
+        if PAPER_STATE_FILE.exists():
+            sys.exit("--symbols requires a fresh paper ledger; run the full watchlist.")
+        i = sys.argv.index("--symbols")
+        requested = set(sys.argv[i+1].split(",")) if i+1 < len(sys.argv) else set()
+        watchlist = [w for w in watchlist if w["symbol"] in requested]
+        if not watchlist or {w["symbol"] for w in watchlist} != requested:
+            sys.exit("Unknown or missing --symbols in the profile watchlist.")
+
     # ---- Start the dashboard server FIRST so the user has something to look at
     # while the scan runs. The server runs in a background thread; the new scan
     # results land on disk when scan_all_markets() finishes, and the user can
@@ -1760,8 +1795,7 @@ def main():
     # ---- Send Discord notification (fires immediately, BEFORE the dashboard
     # server blocks the main thread). Only triggers when DISCORD_WEBHOOK_URL
     # is set in the environment. send_discord.py decides whether to @-ping
-    # the user based on whether there are NEW signals; --always-send makes
-    # sure a "no signals" status message still posts each scan. ----
+    # for trade events and when the daily summary is due. ----
     if os.environ.get("DISCORD_WEBHOOK_URL"):
         try:
             import subprocess
@@ -1774,7 +1808,7 @@ def main():
                 # BP_STATE_DIR run: send_discord must read THIS folder's files.
                 _denv["AZALYST_DATA_DIR"] = str(STATE_DIR)
             subprocess.run(
-                [sys.executable, str(SCRIPT_DIR / "send_discord.py"), "--always-send"],
+                [sys.executable, str(SCRIPT_DIR / "send_discord.py")],
                 check=False,
                 cwd=str(SCRIPT_DIR),
                 env=_denv,

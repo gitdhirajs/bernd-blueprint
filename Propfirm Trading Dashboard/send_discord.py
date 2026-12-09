@@ -36,6 +36,7 @@ daily status time.
 from __future__ import annotations
 
 import argparse
+import goat_hero
 import json
 import math
 import os
@@ -336,13 +337,16 @@ def header_block(scan_time_iso: Optional[str], title: str = "STATUS") -> str:
 
 def account_block(account: Dict, now_utc: Optional[datetime] = None) -> str:
     """Equity, deposited capital, return %, and the FP Trading Objectives."""
+    if "goat_hero" in account:
+        return goat_hero.status(account["goat_hero"])
     pf = account.get("prop_firm", {}) or {}
-    equity = _num(account.get("balance"))
+    balance = _num(account.get("balance"))
     initial = _num(pf.get("account_size"))
     if initial is None:
-        initial = equity
+        initial = balance
     closed_pnl = _num(account.get("closed_pnl", account.get("total_pnl")))
     open_pnl = _num(account.get("open_pnl"))
+    equity = balance + (open_pnl or 0.0) if balance is not None else None
 
     overall_return_pct = ((equity - initial) / initial * 100
                           if equity is not None and initial else None)
@@ -528,7 +532,7 @@ def signal_verdict(s: Dict) -> Tuple[str, str]:
 def _signal_verdict_header() -> List[str]:
     return [
         "NEW SIGNALS THIS SCAN",
-        "  [TAKE] = pinged + paper-traded. No signal is skipped or downgraded.",
+        "  Paper order status is shown for each setup.",
         "",
     ]
 
@@ -541,6 +545,14 @@ def _format_signal_block(s: Dict, take_bar: float) -> str:
     the "Risk (actual)" line) produced garbled, half-written output."""
     sym  = s.get("display_name") or s.get("symbol", "?")
     dir_ = str(s.get("direction", "?")).upper()
+    if s.get("hero_watch"):
+        return (f"  {sym}  |  {order_label(s)}  |  WATCH ONLY\n"
+                f"    Reference price: {_px(s.get('current_price'))}\n"
+                f"    Entry: {_px(s['entry_price'])}   SL: {_px(s['stop_price'])}   TP: {_px(s['targets'][1])}\n"
+                "    MT5 disconnected: no lot size or account risk check. No broker order.\n"
+                "    Following the levels on the strategy chart.")
+    if "paper_trade_id" in s and not s["paper_trade_id"]:
+        return f"  {sym:14s}  {dir_:5s}\n    Not paper-traded: no new paper order was placed."
     entry = _num(s.get("entry_price"))
     stop  = _num(s.get("stop_price"))
     targets = [_num(t) for t in (s.get("targets") or [])]
@@ -569,7 +581,12 @@ def _format_signal_block(s: Dict, take_bar: float) -> str:
     for i, t in enumerate(targets[:3], 1):
         out.append(f"    Target {i} ({i}R)  : {fmt_price(t, 12)}")
     # The number to type into FundingPips. Shown prominently.
-    if lot_size:
+    if lot_size and s.get("hero"):
+        out.append(f"    GOAT MT5 {s['broker_symbol']}  {fmt_qty(lot_size,min_dp=2)} lots")
+        out.append(f"    Planned SL loss incl. spread/fees: ${risk_actual:.2f} ({100*risk_actual/s['hero_balance']:.3f}%)")
+        out.append(f"    Estimated margin: ${s['hero_margin']:.2f}. Recheck ticket before entry.")
+        out.append("    Review window: 2 minutes. Keep the protective stop active.")
+    elif lot_size:
         out.append(f"    >> LOT SIZE    : {fmt_qty(lot_size, min_dp=2):>12} lots")
         if units is not None:
             out.append(f"       (units)     : {fmt_qty(units):>12}")
@@ -722,6 +739,9 @@ def closed_block(closed_this_scan: List[Dict]) -> str:
     for p in closed_this_scan[:6]:
         sym = (p.get("display_name") or p.get("symbol", "?"))[:10]
         dir_ = str(p.get("direction", "?")).upper()
+        if p.get("position_size") == 0 and p.get("risk_amount") == 0:
+            out.append(f"  {sym:10s} {dir_:5s}  {_reason(p)} at {_px(p.get('close_price'))} (chart only)")
+            continue
         pnl = _num(p.get("realized_pnl"))
         pnl_s = (f"{('+' if pnl >= 0 else '-')}${abs(pnl):>8,.2f}"
                  if pnl is not None else f"{MISSING:>10}")
@@ -815,8 +835,10 @@ def load_state(path: Optional[Path] = None) -> Dict:
 def write_state(state: Dict, path: Optional[Path] = None) -> None:
     path = Path(path) if path else STATE_FILE
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
         json.dump(state, f, indent=2)
+    os.replace(tmp, path)
 
 
 def _signal_key(s: Dict) -> str:
@@ -860,7 +882,8 @@ def _pending_seen(prev: Dict) -> Dict[str, Dict]:
 def split_shown_signals(new_signals: List[Dict]) -> Tuple[List[Dict], int]:
     """(signals to show, count held back below the CAUTION composite bar)."""
     alert = _load_alert_composite()
-    shown = [s for s in new_signals if _composite_of(s) >= alert]
+    shown = [s for s in new_signals if _composite_of(s) >= alert
+             and (not s.get("hero") or s.get("paper_trade_id"))]
     return shown, len(new_signals) - len(shown)
 
 
@@ -911,6 +934,14 @@ def compute_events(scan: Dict, prev: Dict) -> Dict:
             new_signals.append(s)
         seen_now.add(k)
 
+    if "goat_hero" in (scan.get("account") or {}):
+        # Order UUIDs rotate; the strategy key survives retries and restarts.
+        announced_keys = set(prev.get("hero_announced") or [])
+        new_signals = sorted(
+            (s for s in signals if s.get("paper_trade_id") and s.get("setup_key")
+             and s["setup_key"] not in announced_keys and _composite_of(s) >= _load_alert_composite()),
+            key=_composite_of, reverse=True)[:1] if prev.get("hero_last_scan") != scan.get("scan_time") else []
+
     # ── fills (pending -> active) ──────────────────────────────────────
     fills: Dict[str, Dict] = {}
     for f in scan.get("fills") or []:
@@ -921,7 +952,7 @@ def compute_events(scan: Dict, prev: Dict) -> Dict:
         else:
             fid = f
             base = dict(pos_by_id.get(fid) or hist_by_id.get(fid) or {"id": fid})
-        if fid and fid not in prev_open:
+        if fid and fid not in prev_open and fid not in (ids_prev.get("closed_ids_seen") or []):
             fills[str(fid)] = base
     # Backstop from state: an order last seen PENDING that is now ACTIVE, or
     # already CLOSED (filled and stopped/targeted inside one replay window),
@@ -951,9 +982,11 @@ def compute_events(scan: Dict, prev: Dict) -> Dict:
 
     # ── cancelled resting orders ───────────────────────────────────────
     cancel_info = {}
-    for c in (scan.get("cancelled_orders") or []):
-        if isinstance(c, dict) and c.get("id"):
-            cancel_info[c["id"]] = c
+    for c in (scan.get("cancelled_this_run") or scan.get("cancelled_orders") or []):
+        if isinstance(c, dict):
+            cid = c.get("position_id") or c.get("id")
+            if cid:
+                cancel_info[cid] = c
     cancelled = []
     for pid, info in prev_pend.items():
         if pid in pend_ids or pid in pos_by_id or pid in fills:
@@ -964,6 +997,13 @@ def compute_events(scan: Dict, prev: Dict) -> Dict:
         if extra:
             rec.update({k: v for k, v in extra.items() if v is not None})
         cancelled.append(rec)
+
+    if "goat_hero" in (scan.get("account") or {}):
+        # A withheld chart must not generate a mystery fill or close mention.
+        eligible_ids = set(prev.get("hero_announced_orders", []))
+        fills = {pid: f for pid, f in fills.items() if pid in eligible_ids}
+        closed = [h for h in closed if h.get("id") in eligible_ids]
+        cancelled = [h for h in cancelled if h.get("id") in eligible_ids]
 
     return {
         "new_signals": new_signals,
@@ -1058,6 +1098,7 @@ def build_state(scan: Dict, prev: Dict, events: Dict, now_utc: datetime,
         last_status_date = today.isoformat()
 
     return {
+        **{k: prev[k] for k in ("hero_announced", "hero_last_scan", "hero_announced_orders") if k in prev},
         "state_version": STATE_VERSION,
         "challenge_started_at": _challenge_start(scan),
         "breached": bool(((scan.get("account") or {}).get("prop_firm") or {}).get("breached")),
@@ -1165,6 +1206,10 @@ def build_status_messages(scan: Dict, closed_trades: List[Dict],
     blocks.append(closed_block(closed_trades or []))
     blocks.append(cancelled_block(cancelled or []))
     blocks.append(account_block(scan.get("account") or {}, now_utc))
+    if "goat_hero" in (scan.get("account") or {}):
+        blocks.append(f"Paper tracking: {len(scan.get('pending_orders') or [])} pending, "
+                      f"{len(scan.get('positions') or [])} open. Outcomes use chart prices.")
+        return _paginate(blocks)
     blocks.append(stats_block(
         scan.get("account") or {},
         scan.get("positions") or [],
@@ -1313,9 +1358,8 @@ def post_to_discord(webhook_url: str, content: str,
     payload: Dict = {
         "content": content,
         "username": "Azalyst Propfirm",
+        "allowed_mentions": {"parse": [], "users": [str(user_id)] if user_id else []},
     }
-    if user_id:
-        payload["allowed_mentions"] = {"users": [str(user_id)]}
 
     for i in range(1, attempts + 1):
         try:
@@ -1409,9 +1453,21 @@ def main(argv: Optional[List[str]] = None) -> int:
             write_state(build_state(scan, prev_state, events, now_utc, posted=False), state_file)
         return 0
 
-    status_msgs = build_status_messages(
-        scan, events["closed"], fills=events["fills"], cancelled=events["cancelled"],
-        title=_TITLES.get(reason, "STATUS"), now_utc=now_utc)
+    hero_scan = "goat_hero" in (scan.get("account") or {})
+    changes = [
+        fills_block(events["fills"]),
+        closed_block(events["closed"]),
+        cancelled_block(events["cancelled"]).replace("   (cancel these at the broker too)", "") if hero_scan else cancelled_block(events["cancelled"]),
+    ]
+    if breached and not prev_state.get("breached"):
+        changes.append("ACCOUNT BREACHED")
+    change_msgs = (_paginate([header_block(scan.get("scan_time"), "PAPER TRADE UPDATE" if "goat_hero" in (scan.get("account") or {}) else "TRADE UPDATE"), *changes])
+                   if any(changes) else [])
+    daily_due = (now_utc >= _daily_due_at(now_utc)
+                 and prev_state.get("last_status_date") != now_utc.date().isoformat())
+    status_msgs = (build_status_messages(scan, [], title=_TITLES.get("daily" if daily_due else reason, "STATUS"),
+                                         now_utc=now_utc)
+                   if daily_due or reason in {"first", "reset", "always"} else [])
     signals_msgs = build_signals_messages(scan, new_signals) if new_signals else []
 
     if args.dry_run:
@@ -1425,6 +1481,8 @@ def main(argv: Optional[List[str]] = None) -> int:
               f"{now_utc.strftime('%Y-%m-%d %H:%M UTC')}: {len(status_msgs)} status + "
               f"{len(signals_msgs)} signal message(s); fills={len(events['fills'])} "
               f"closed={len(events['closed'])} cancelled={len(events['cancelled'])}")
+        for m in change_msgs:
+            print(m)
         for i, m in enumerate(status_msgs, 1):
             print(f"\n--- STATUS MESSAGE {i}/{len(status_msgs)} ---\n")
             print(m)
@@ -1433,6 +1491,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(m["content"])
             if m.get("image_path"):
                 print(f"[Chart Image attached: {m['image_path']}]")
+        _cleanup_images(signals_msgs)
         return 0
 
     if not args.webhook_url:
@@ -1442,9 +1501,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0  # not an error -- some users may opt out of Discord
 
     try:
-        # Portfolio status first (silent -- no @ping), 1..3 messages. It ALWAYS
-        # includes the open-positions table so the user sees running-trade state
-        # even when there are many new signals queued below.
+        for i, message in enumerate(change_msgs):
+            if not post_to_discord(args.webhook_url, message, user_id=args.user_id if i == 0 else None):
+                return 1
         for i, m in enumerate(status_msgs):
             if not post_to_discord(args.webhook_url, m, user_id=None):
                 print(f"[discord] Status message {i + 1}/{len(status_msgs)} failed.",
@@ -1454,10 +1513,26 @@ def main(argv: Optional[List[str]] = None) -> int:
 
         # New signals: one message each (with its chart), @ping on the FIRST
         # only so a busy scan pings once, not once per signal.
+        pinged = bool(change_msgs)
         for i, m in enumerate(signals_msgs):
-            ping_user_id = args.user_id if i == 0 else None
+            signal = new_signals[i]
+            hero = signal.get("hero")
+            if hero:
+                if not m.get("image_path"):
+                    print("[discord] HERO setup withheld: no chart.", file=sys.stderr)
+                    return 1
+                # Reserve BEFORE the request. An ambiguous network timeout must not ping twice.
+                prev_state["hero_announced"] = sorted(set(prev_state.get("hero_announced", [])) | {signal["setup_key"]})
+                prev_state["hero_announced_orders"] = _dedupe_tail(
+                    list(prev_state.get("hero_announced_orders", [])) + [signal["paper_trade_id"]], ID_MEMORY_MAX)
+                prev_state["hero_last_scan"] = scan.get("scan_time")
+                write_state(prev_state, state_file)
+            actionable = (bool(signal.get("paper_trade_id", True))
+                          and _composite_of(signal) >= _load_min_composite())
+            ping_user_id = args.user_id if actionable and m.get("image_path") and not pinged else None
+            pinged = pinged or bool(ping_user_id)
             if not post_to_discord(args.webhook_url, m["content"], user_id=ping_user_id,
-                                   image_path=m.get("image_path")):
+                                   image_path=m.get("image_path"), **({"attempts": 1} if hero else {})):
                 print(f"[discord] Signals message {i + 1}/{len(signals_msgs)} failed.",
                       file=sys.stderr)
                 return 1
@@ -1467,8 +1542,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         _cleanup_images(signals_msgs)
 
     write_state(build_state(scan, prev_state, events, now_utc, posted=True), state_file)
-    sent_chars = sum(len(m) for m in status_msgs) + sum(len(m["content"]) for m in signals_msgs)
-    print(f"[discord] Sent {len(status_msgs) + len(signals_msgs)} msg(s), {sent_chars} chars total. "
+    sent_chars = sum(len(m) for m in change_msgs + status_msgs) + sum(len(m["content"]) for m in signals_msgs)
+    print(f"[discord] Sent {len(change_msgs) + len(status_msgs) + len(signals_msgs)} msg(s), {sent_chars} chars total. "
           f"reason={reason} new_signals={len(new_signals)} fills={len(events['fills'])} "
           f"closed={len(events['closed'])} cancelled={len(events['cancelled'])} "
           f"breached={breached}")

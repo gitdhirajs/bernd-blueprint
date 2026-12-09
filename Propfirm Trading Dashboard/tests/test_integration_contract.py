@@ -270,13 +270,6 @@ def test_fill_and_stop_inside_one_replay_reach_discord_with_reason_and_r():
     assert sd.decide_post(scan, prev, out, datetime(2026, 7, 30, 13, 17, tzinfo=UTC)) == "news"
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "CONTRACT GAP: run_scanner sets signal['paper_trade_id']=None when the paper trader "
-    "REJECTS a signal (correlation / duplicate setup / loss budget), but send_discord "
-    "never reads it: every new signal is rendered '[TAKE] = pinged + paper-traded' with a "
-    "lot size. E2E 2026-09-27: 6 NZD signals posted, 5 rejected for correlation, so the "
-    "user would place 5 correlated long-NZD orders (~$215 risk) by hand that the paper "
-    "account never took."))
 def test_signal_rejected_by_paper_trader_is_not_announced_as_paper_traded():
     base = {"direction": "long", "order_type": "limit", "entry_type": "E1",
             "entry_price": 0.5551, "stop_price": 0.5491, "targets": [0.5611, 0.5671, 0.5731],
@@ -299,12 +292,6 @@ def test_signal_rejected_by_paper_trader_is_not_announced_as_paper_traded():
     assert "not paper-traded" in text or "rejected" in text
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "CONTRACT GAP: run_scanner publishes cancellations as results['cancelled_this_run'] "
-    "(events keyed 'position_id'), and get_trade_history() excludes CANCELLED orders, but "
-    "send_discord.compute_events only looks for results['cancelled_orders'] keyed 'id' "
-    "or a cancelled row in trade_history -- so the reason (drifted / expired / cancelled) "
-    "never reaches the ORDERS CANCELLED line, which always reads 'cancelled'."))
 def test_cancellation_reason_reaches_discord():
     trader = PaperTrader(CFG)
     pid = trader.submit_signal(_long_signal())

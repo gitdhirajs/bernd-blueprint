@@ -161,6 +161,7 @@ class Position:
     # a stop that gaps through at the (worse) open, so it can differ from
     # entry_price, which stays the ORDER level the R-multiples are measured in.
     fill_price: Optional[float] = None
+    hero_margin: float = 0.0
 
 
 @dataclass
@@ -572,6 +573,7 @@ class PaperTrader:
             placed_at=_placed_at,
             order_type=_order_type,
             setup_key=_setup_key,
+            hero_margin=signal.get('hero_margin', 0.0),
         )
         if not is_pending:
             # Legacy immediate fill (BP_BAR_REPLAY=0 only).
