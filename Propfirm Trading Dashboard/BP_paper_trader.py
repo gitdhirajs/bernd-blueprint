@@ -168,6 +168,8 @@ class Position:
     # a stop that gaps through at the (worse) open, so it can differ from
     # entry_price, which stays the ORDER level the R-multiples are measured in.
     fill_price: Optional[float] = None
+    # Extra margin used by the live goat_hero profile when sizing a signal.
+    hero_margin: float = 0.0
     # --- 2026-09-28 scale-out fields (stop_loss.management: scale_out) ------
     # runner_peak_r: best favourable excursion so far, in R of the PLANNED risk
     #   from the planned entry, from bar extremes after the fill bar. Drives the
@@ -665,6 +667,7 @@ class PaperTrader:
             placed_at=_placed_at,
             order_type=_order_type,
             setup_key=_setup_key,
+            hero_margin=signal.get('hero_margin', 0.0),
             scale_out_single=bool(signal.get('scale_out_unsplittable')),
         )
         if not is_pending:

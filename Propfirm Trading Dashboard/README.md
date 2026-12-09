@@ -1,17 +1,19 @@
-# Propfirm Trading Dashboard — Local Runner
+# Azalyst Bernd Blueprint — Propfirm Trading Dashboard
 
-Laptop-runnable copy of the Bernd Skorupinski Blueprint trading-system scanner with Fundingpips-style $100k paper account. **Same code, same rules, same indicators as the cloud-hosted `Azalyst Propfirm/` folder** — just a flat layout for `scan_markets.bat`.
+Runnable copy of Bernd Skorupinski's Blueprint scanner with a FundingPips-style $100k paper account. This folder is the local and Oracle runtime surface for the current engine; the methodology in the parent `methodology/` directory remains canonical.
+
+The Oracle deployment at `/home/ubuntu/azalyst-bernd/Propfirm Trading Dashboard` runs the same core code as this folder. The current live profile is the `goat_hero` paper-trading flow. Keep runtime state (`paper_trader_state*.json`, `scan_history*.json`, `scan_results*.json`, and Discord state) beside the runner when deploying.
 
 If GitHub Actions / Pages aren't available or you want a private local copy, run from this folder.
 
-## When to use which
+## Runtime surfaces
 
 | Folder | Runs on | Trigger | Where data lives | Dashboard reachable from |
 |--------|---------|---------|-------------------|---------------------------|
-| `Azalyst Propfirm/` | GitHub Actions cloud runner | hourly cron + manual | `<repo>/data/*.json` | `https://<user>.github.io/<repo>/` |
-| `Propfirm Trading Dashboard/` | Your laptop | `scan_markets.bat` (manual) | flat in this folder | `http://127.0.0.1:8765` |
+| Oracle `Propfirm Trading Dashboard/` | Oracle Linux deployment | scheduled/live profile | flat in this folder | service runtime |
+| Local `Propfirm Trading Dashboard/` | Your Windows laptop | `scan_markets.bat` (manual) | flat in this folder | `http://127.0.0.1:8765` |
 
-**Logic, rules, indicators are identical.** The `BP_*.py` files + `BP_config.yaml` + `send_discord.py` are byte-for-byte the same. Only the path conventions and the runner shell differ.
+The core logic, rules, indicators, and risk controls are shared. Only the operating-system launcher and state location differ between local and Oracle runs.
 
 ## Quick start
 
@@ -131,7 +133,7 @@ The engine has two distinct stages and the audit harness measures both:
 
 Bernd's monthly-roadmap commentary is typically Stage 1 thesis, NOT "execute right now". The system correctly waits at Stage 2 for price to arrive at a zone (rule #4: never anticipate). On the gold-standard test harness (`goldtest/run_goldtest.py`), `bias_match` measures Stage 2 and `bias_only_match` measures Stage 1 — both are reported, and `Full-signal false positives` is the prop-firm-safety metric (must stay at 0).
 
-The methodology spec files (canonical rule book) live in the parent project at `D:\Azalyst Bernd Skorupinski\methodology\` (or in `Azalyst Propfirm/methodology/` for the cloud version). Files: `01_zone_detection.md`, `02_zone_qualifiers.md`, `03_fundamentals.md`, `04_entry_triggers.md`, `05_trade_management.md`, `06_seven_step_process.md`, `07_asset_class_cheatsheet.md`.
+The methodology spec files (canonical rule book) live in the parent project at `D:\Trading\Azalyst Bernd Skorupinski\methodology\`. Files: `01_zone_detection.md`, `02_zone_qualifiers.md`, `03_fundamentals.md`, `04_entry_triggers.md`, `05_trade_management.md`, `06_seven_step_process.md`, `07_asset_class_cheatsheet.md`.
 
 ### Data sources (per scan)
 
@@ -428,7 +430,7 @@ Full audit reports live in `../_audit/skill_audit/`:
 
 ---
 
-## Sync between this folder and `Azalyst Propfirm/`
+## Sync between local and Oracle
 
 These 11 files are kept byte-identical with the cloud version:
 
@@ -438,7 +440,7 @@ BP_paper_trader.py  BP_patterns.py    BP_roadmap.py       BP_rules_engine.py
 BP_zone_detector.py  BP_config.yaml   send_discord.py
 ```
 
-**Single codebase**: `Propfirm Trading Dashboard/` is the only Python location. The `Azalyst Propfirm/scanner/` path no longer exists — all edits are made here only.
+**Single codebase**: `Propfirm Trading Dashboard/` is the only Python location. Make code changes here, run the validation harness, and deploy the same files to `/home/ubuntu/azalyst-bernd/Propfirm Trading Dashboard` while preserving runtime state.
 
 ## Methodology source of truth
 
