@@ -15,6 +15,7 @@ from dataclasses import dataclass, field, asdict
 from enum import Enum
 
 from BP_rules_engine import RulesEngine
+from BP_management import management_settings
 
 logger = logging.getLogger(__name__)
 
@@ -94,6 +95,12 @@ def _finite(*vals) -> bool:
         return False
 
 
+def new_events() -> Dict[str, List[Dict]]:
+    """Empty events dict every producer returns. 'partials' (2026-09-28) holds
+    scale-out 'partial_close' and runner 'stop_moved' events."""
+    return {'fills': [], 'closed': [], 'cancelled': [], 'partials': []}
+
+
 class TradeDirection(str, Enum):
     LONG = "long"
     SHORT = "short"
@@ -161,7 +168,36 @@ class Position:
     # a stop that gaps through at the (worse) open, so it can differ from
     # entry_price, which stays the ORDER level the R-multiples are measured in.
     fill_price: Optional[float] = None
+    # Extra margin used by the live goat_hero profile when sizing a signal.
     hero_margin: float = 0.0
+    # --- 2026-09-28 scale-out fields (stop_loss.management: scale_out) ------
+    # runner_peak_r: best favourable excursion so far, in R of the PLANNED risk
+    #   from the planned entry, from bar extremes after the fill bar. Drives the
+    #   runner's whole-R stop locks (+2R locks +1R, +3R locks +2R, ...).
+    # partial_time: start of the bar on which the partial was taken.
+    runner_peak_r: float = 0.0
+    partial_time: Optional[datetime] = None
+    # booked_pnl: the part of realized_pnl already credited to the ACCOUNT
+    #   (balance / closed_pnl_total / daily_pnl). A scale-out partial is booked
+    #   when it happens, as the broker does; _close_position books only the
+    #   rest. realized_pnl stays the whole-trade total (R, win/loss).
+    # fill_bar_extreme: favourable extreme (long: high, short: low) of the bar
+    #   the order filled on. That bar gets no partial credit, but a resting
+    #   take-profit would have filled AT its level there, so the next bar must
+    #   not credit a level the fill bar already traded through at a "gapped"
+    #   open (on continuous 1h data that open is just the fill bar's close).
+    #   Cleared after the first managed bar.
+    # management_mode: the stop_loss.management mode that managed the position,
+    #   stamped at fill ('' = unknown / legacy record). Result charts and the
+    #   Discord text describe a trade by the mode it ran under.
+    booked_pnl: float = 0.0
+    fill_bar_extreme: Optional[float] = None
+    management_mode: str = ""
+    # scale_out_single: the signal's lot could not be split into two broker
+    #   orders (minimum lot, or scale_out_fraction >= 1): the alert tells the
+    #   user to place ONE order with its take-profit at +1R, and the paper
+    #   trader manages THIS position the same way -- 100% closes at +1R.
+    scale_out_single: bool = False
 
 
 @dataclass
@@ -249,12 +285,28 @@ class PaperTrader:
         self.breakeven_at_half = bool(self.stop_cfg.get('breakeven_at_half_target', True))
         self.type_ladders = os.environ.get('BP_TYPE_LADDERS') == '1'
 
-        # Set-and-forget management (user decision 2026-09-27): the stop never
-        # moves and 100% closes at T<take_profit_target>. The half-T1 breakeven
-        # was closing trades at $0 when price came back to entry before TP.
-        # stop_loss.management: ladder restores breakeven / T2 partial / trail / T3.
-        self.fixed_bracket = str(self.stop_cfg.get('management', 'ladder')).lower() == 'fixed'
-        self.fixed_tp_index = max(0, int(self.stop_cfg.get('take_profit_target', 2)) - 1)
+        # Trade management -- stop_loss.management, read through the ONE helper
+        # (BP_management.management_settings) that send_discord and draw_chart
+        # also use, so the alert text and charts describe what the paper trader
+        # actually does.
+        #   scale_out (default, user decision 2026-09-28): 50% off at +1R, stop
+        #             to breakeven, runner trails in whole-R steps.
+        #   fixed     (2026-09-27): stop never moves, 100% at T<take_profit_target>.
+        #   ladder    (pre-2026-09-27): half-T1/T1 breakeven, 50% at T2, trail, T3.
+        self.management = management_settings(config)
+        self.mode = self.management['mode']
+        self.fixed_bracket = self.mode == 'fixed'
+        self.scale_out = self.mode == 'scale_out'
+        self.ladder = self.mode == 'ladder'
+        self.fixed_tp_index = max(0, int(self.management['take_profit_target']) - 1)
+        self.scale_out_at_r = float(self.management['scale_out_at_r'])
+        self.scale_out_fraction = float(self.management['scale_out_fraction'])
+        self.runner_trail = self.management['runner_trail']
+        self.runner_target_r = self.management['runner_target_r']
+        # A de-risked runner (partial off, stop at/beyond breakeven) still
+        # counts toward max_open_positions and as a correlation peer unless
+        # stop_loss.runner_blocks_new_entries: false (default true = unchanged).
+        self.runner_blocks_new_entries = bool(self.management.get('runner_blocks_new_entries', True))
 
         # Read once per trader so a run cannot mix the two pricing models.
         self.bar_replay = bar_replay_enabled()
@@ -370,7 +422,15 @@ class PaperTrader:
             p for p in self.positions.values()
             if p.status == TradeStatus.ACTIVE and p.id != exclude_id
         ]
-        if len(active_positions) >= self.max_positions:
+        counted = active_positions
+        if not self.runner_blocks_new_entries:
+            counted = [p for p in active_positions if not self._is_derisked_runner(p)]
+        if len(counted) >= self.max_positions:
+            _runners = [p.symbol for p in counted if self._is_derisked_runner(p)]
+            if _runners:
+                logger.info(f"[{symbol}] max_positions reached partly by de-risked runner(s) "
+                            f"{_runners}; set stop_loss.runner_blocks_new_entries: false to "
+                            f"stop runners blocking new entries")
             return False, f"max_positions ({self.max_positions}) reached"
 
         open_risk = sum(
@@ -395,13 +455,47 @@ class PaperTrader:
                 p for p in self.positions.values()
                 if p.status in peer_statuses and p.id != exclude_id
             ]
+            if not self.runner_blocks_new_entries:
+                peers = [p for p in peers if not self._is_derisked_runner(p)]
             offenders = RulesEngine.is_correlated_to_open(
                 symbol, [p.symbol for p in peers], self.config,
             )
             if offenders:
+                _runner_syms = {p.symbol for p in peers if self._is_derisked_runner(p)}
+                if set(offenders) <= _runner_syms:
+                    logger.info(f"[{symbol}] blocked only by de-risked runner(s) {offenders} "
+                                f"(stop at/beyond breakeven); set "
+                                f"stop_loss.runner_blocks_new_entries: false to allow")
                 return False, f"correlated with open position(s): {offenders}"
 
         return True, "OK"
+
+    @staticmethod
+    def _is_derisked_runner(p: 'Position') -> bool:
+        """An ACTIVE position whose partial is off and whose stop sits at or
+        beyond its breakeven (the fill), i.e. it can no longer lose money
+        except by a gap."""
+        if p.status != TradeStatus.ACTIVE or not p.partial_taken:
+            return False
+        be = p.fill_price if p.fill_price is not None else float(p.entry_price)
+        tol = 1e-9 * max(1.0, abs(be))
+        if p.direction == TradeDirection.LONG:
+            return float(p.current_stop) >= be - tol
+        return float(p.current_stop) <= be + tol
+
+    def _book_to_account(self, pnl: float) -> None:
+        """Credit realised P&L to the account NOW (balance, closed total, daily
+        P&L, peak / drawdown). Used for a scale-out partial, which the broker
+        realises when it happens, not when the runner closes."""
+        self.closed_pnl_total += pnl
+        self.balance = self.initial_balance + self.closed_pnl_total
+        self.daily_pnl += pnl
+        if self.balance > self.peak_balance:
+            self.peak_balance = self.balance
+        if self.peak_balance > 0:
+            dd = (self.peak_balance - self.balance) / self.peak_balance * 100
+            if dd > self.max_drawdown_pct:
+                self.max_drawdown_pct = dd
 
     def submit_signal(self, signal: Dict) -> Optional[str]:
         """
@@ -574,11 +668,13 @@ class PaperTrader:
             order_type=_order_type,
             setup_key=_setup_key,
             hero_margin=signal.get('hero_margin', 0.0),
+            scale_out_single=bool(signal.get('scale_out_unsplittable')),
         )
         if not is_pending:
             # Legacy immediate fill (BP_BAR_REPLAY=0 only).
             position.filled_at = _placed_at
             position.fill_price = float(signal['entry_price'])
+            position.management_mode = self.mode
 
         self.positions[pos_id] = position
         if is_pending:
@@ -712,6 +808,11 @@ class PaperTrader:
             pos.entry_time = utcnow()
             pos.filled_at = pos.entry_time
             pos.fill_price = entry
+            pos.management_mode = self.mode
+            # The fill bar gets no partial credit; remember how far it went so
+            # the next bar does not credit those levels at a better "gap" open.
+            _fx = high if pos.direction == TradeDirection.LONG else low
+            pos.fill_bar_extreme = float(_fx) if _finite(_fx) else None
             filled.append(pos.id)
             logger.info(f"[{pos.symbol}] PENDING limit FILLED at {entry:.5f} -> ACTIVE")
         return filled
@@ -725,7 +826,8 @@ class PaperTrader:
             out.append(asdict(p))
         return out
 
-    def update_positions(self, current_prices: Dict[str, Dict[str, float]]) -> List[Dict]:
+    def update_positions(self, current_prices: Dict[str, Dict[str, float]],
+                         events: Optional[Dict[str, List[Dict]]] = None) -> List[Dict]:
         """
         LEGACY single-bar path (BP_BAR_REPLAY=0). The live path is replay_bars().
 
@@ -734,11 +836,17 @@ class PaperTrader:
 
         Args:
             current_prices: Dict[symbol] -> {'bid': price, 'ask': price, 'high': price, 'low': price}
+                (an optional 'open' enables the gap-through-stop rule in scale_out mode)
+            events: optional events dict; scale-out partial closes / runner stop
+                moves are appended to events['partials'] (2026-09-28).
 
         Returns:
             List of closed position events
         """
         closed_events = []
+        if events is None:
+            events = new_events()
+        events.setdefault('partials', [])
 
         for pos_id, pos in list(self.positions.items()):
             if pos.status != TradeStatus.ACTIVE:
@@ -757,11 +865,29 @@ class PaperTrader:
             if current_price == 0:
                 continue
 
+            # Scale-out (default, 2026-09-28): the same per-bar rules as the 1h
+            # replay path -- the stop in force is checked first, then the +1R
+            # partial / runner locks, whose stop moves apply from the next bar.
+            if self.scale_out:
+                _o = prices.get('open')
+                _o = float(_o) if _finite(_o) else None
+                _ev = new_events()
+                _when = utcnow()
+                _exit = self._stop_exit_px(pos, _o, current_high, current_low)
+                if _exit is not None:
+                    self._close_at(pos, _exit, _when, self._stop_close_reason(pos, _exit), _ev)
+                else:
+                    self._scale_out_manage(pos, _when, _o, current_high, current_low,
+                                           current_price, _ev)
+                closed_events.extend(_ev['closed'])
+                events['partials'].extend(_ev['partials'])
+                continue
+
             # Half-target breakeven: per live trading practice, move stop to
             # entry once price has travelled half the distance to T1. Saves
             # us from giving back open profit when a setup fades. Only
             # applies before T1 has been hit (then the T1 BE block takes over).
-            if (self.breakeven_at_half and not self.fixed_bracket
+            if (self.breakeven_at_half and self.ladder
                     and not pos.breakeven_triggered and pos.targets):
                 t1 = pos.targets[0]
                 halfway = (pos.entry_price + t1) / 2.0
@@ -774,8 +900,8 @@ class PaperTrader:
                     pos.breakeven_triggered = True
                     logger.info(f"[{pos.symbol}] Half-target BE triggered at {halfway:.4f}")
 
-            # Advance trailing stop if partial taken
-            if pos.partial_taken and pos.trail_stop_level is not None:
+            # Advance trailing stop if partial taken (ladder only)
+            if self.ladder and pos.partial_taken and pos.trail_stop_level is not None:
                 risk = abs(pos.entry_price - pos.stop_price)
                 if pos.direction == TradeDirection.LONG:
                     # Trail in 1R increments (zone-distal trailing is applied
@@ -947,8 +1073,12 @@ class PaperTrader:
         return closed_events
 
     @staticmethod
-    def _stop_close_reason(pos: 'Position') -> str:
-        """Classify a stop-out: trailing exit, breakeven scratch, or a real stop."""
+    def _stop_close_reason(pos: 'Position', exit_px: Optional[float] = None) -> str:
+        """Classify a stop-out: trailing exit, breakeven scratch, or a real stop.
+
+        exit_px (scale_out only): a breakeven stop that was gapped through and
+        exited more than 0.05R worse than breakeven is 'breakeven_gap', not
+        'breakeven' -- the runner lost money."""
         if pos.trail_stop_level is not None and pos.current_stop == pos.trail_stop_level:
             return "trail"
         if pos.breakeven_triggered:
@@ -957,6 +1087,13 @@ class PaperTrader:
             if pos.fill_price is not None:
                 _be_levels.append(pos.fill_price)
             if any(abs(pos.current_stop - lvl) <= _tol for lvl in _be_levels):
+                if exit_px is not None:
+                    risk = abs(float(pos.entry_price) - float(pos.stop_price))
+                    worse = ((pos.current_stop - exit_px)
+                             if pos.direction == TradeDirection.LONG
+                             else (exit_px - pos.current_stop))
+                    if risk > 0 and worse / risk > 0.05:
+                        return "breakeven_gap"
                 return "breakeven"
         return "stop"
 
@@ -992,7 +1129,9 @@ class PaperTrader:
     #     * the stop in force at the START of the bar is checked first (a gap
     #       through exits at the open); if the bar reaches both the stop and a
     #       target, the stop wins;
-    #     * then half-T1 breakeven, T1 breakeven, T2 partial / counter-trend
+    #     * scale_out (default): +1R partial + breakeven, runner locks in whole-R
+    #       steps (_scale_out_manage); fixed: the one take-profit; ladder:
+    #       half-T1 breakeven, T1 breakeven, T2 partial / counter-trend
     #       close, T3, trailing. A stop MOVE caused on bar k takes effect from
     #       bar k+1: on bar k the order of "high then low" is unknowable, and
     #       the old path always assumed the worst (armed BE, then scratched).
@@ -1044,9 +1183,10 @@ class PaperTrader:
 
         bars_df columns: timestamp (bar START, UTC), open, high, low, close.
         Rows with a non-finite price are skipped. Returns
-        {'fills': [...], 'closed': [...], 'cancelled': [...]} event dicts.
+        {'fills': [...], 'closed': [...], 'cancelled': [...], 'partials': [...]}
+        event dicts ('partials': scale-out partial closes and runner stop moves).
         """
-        events: Dict[str, List[Dict]] = {'fills': [], 'closed': [], 'cancelled': []}
+        events: Dict[str, List[Dict]] = new_events()
         if not self.bar_replay:
             logger.warning("replay_bars called with BP_BAR_REPLAY=0 -- ignored "
                            "(the legacy single-bar path prices this run)")
@@ -1133,6 +1273,8 @@ class PaperTrader:
             pos.fill_price = fill_px
             pos.filled_at = start
             pos.entry_time = start
+            pos.management_mode = self.mode
+            pos.fill_bar_extreme = h if is_long else l
             events['fills'].append({
                 'event': 'order_filled', 'position_id': pos.id, 'symbol': pos.symbol,
                 'direction': pos.direction.value, 'order_type': otype,
@@ -1146,9 +1288,18 @@ class PaperTrader:
             # the stop came AFTER the fill. If the bar opened beyond the stop the
             # fill itself was at the open, and the stop exits there too.
             stop = float(pos.current_stop)
+            # scale_out: a stop entry that gapped to/through the planned +1R
+            # makes order A's take-profit instantly marketable -- it closes at
+            # the fill, before anything else on this bar can happen.
+            be = self._scale_out_gap_fill(pos, start, events)
+            if pos.status != TradeStatus.ACTIVE:
+                return
             if (l <= stop) if is_long else (h >= stop):
                 exit_px = min(stop, fill_px) if is_long else max(stop, fill_px)
                 self._close_at(pos, exit_px, start, 'stop', events)
+                return
+            if be is not None:
+                pos.current_stop = be          # breakeven from the next bar
             return
 
         # --- not filled: directional drift (E-05) ---------------------------
@@ -1199,13 +1350,16 @@ class PaperTrader:
         # 1) The stop in force when the bar opened. Checked before any target:
         #    if a bar reaches both, the stop wins (the order inside the bar is
         #    unknown, so assume the worse one).
-        stop = float(pos.current_stop)
-        if is_long:
-            exit_px = o if o <= stop else (stop if l <= stop else None)
-        else:
-            exit_px = o if o >= stop else (stop if h >= stop else None)
+        exit_px = self._stop_exit_px(pos, o, h, l)
         if exit_px is not None:
-            self._close_at(pos, exit_px, start, self._stop_close_reason(pos), events)
+            self._close_at(pos, exit_px, start,
+                           self._stop_close_reason(pos, exit_px if self.scale_out else None),
+                           events)
+            return
+
+        # Scale-out (default since 2026-09-28): +1R partial, breakeven, runner.
+        if self.scale_out:
+            self._scale_out_manage(pos, start, o, h, l, c, events)
             return
 
         def reached(level: float) -> bool:
@@ -1290,6 +1444,211 @@ class PaperTrader:
             if (new_stop > pos.current_stop) if is_long else (new_stop < pos.current_stop):
                 pos.current_stop = new_stop
 
+    @staticmethod
+    def _stop_exit_px(pos: 'Position', o: Optional[float], h: float, l: float) -> Optional[float]:
+        """Exit price if the stop in force at the bar open is hit on this bar:
+        a gap through exits at the open (when the open is known), otherwise at
+        the stop. None when the stop is not reached."""
+        stop = float(pos.current_stop)
+        if pos.direction == TradeDirection.LONG:
+            if o is not None and o <= stop:
+                return o
+            return stop if l <= stop else None
+        if o is not None and o >= stop:
+            return o
+        return stop if h >= stop else None
+
+    def _scale_out_manage(self, pos: 'Position', when: datetime, o: Optional[float],
+                          h: float, l: float, c: float,
+                          events: Dict[str, List[Dict]]) -> None:
+        """Favourable side of one bar in scale_out mode, AFTER the stop in force
+        was checked (and not hit) -- never called on the fill bar.
+
+        1. Track the peak favourable excursion (bar extreme) in R of the planned
+           risk from the planned entry.
+        2. Before the partial: a bar reaching L1 = entry +/- scale_out_at_r * risk
+           closes scale_out_fraction of the ORIGINAL size at L1 (or a better
+           gapped open) and moves the stop to breakeven (the fill price).
+        3. After the partial: runner_target_r (if set) closes the rest at its
+           level; runner_trail r_steps locks entry +/- k*risk with
+           k = floor(peak_R) - 1 once the peak reaches +2R.
+        Stop moves take effect from the next bar and never loosen the stop.
+        """
+        is_long = pos.direction == TradeDirection.LONG
+        sign = 1.0 if is_long else -1.0
+        entry = float(pos.entry_price)
+        fill = pos.fill_price if pos.fill_price is not None else entry
+        risk_unit = abs(entry - float(pos.stop_price))
+        if not risk_unit > 0:
+            return
+
+        def reached(level: float) -> bool:
+            return (h >= level) if is_long else (l <= level)
+
+        # The fill bar's favourable extreme; only the first managed bar after
+        # the fill uses it (see Position.fill_bar_extreme).
+        fbx = pos.fill_bar_extreme
+        pos.fill_bar_extreme = None
+
+        def tp_px(level: float) -> float:
+            # A resting take-profit fills at its level, or at a better gapped
+            # open -- but not when the fill bar already traded through the
+            # level: a take-profit placed at the fill would have filled AT the
+            # level there, and this bar's open is only the fill bar's close.
+            if o is None:
+                return level
+            if fbx is not None and ((fbx >= level) if is_long else (fbx <= level)):
+                return level
+            return max(level, o) if is_long else min(level, o)
+
+        def better(a: Optional[float], b: float) -> float:
+            if a is None:
+                return b
+            return max(a, b) if is_long else min(a, b)
+
+        def r_of(px: float) -> float:
+            return (px - entry) * sign / risk_unit
+
+        peak = r_of(h if is_long else l)
+        if peak > (pos.runner_peak_r or 0.0):
+            pos.runner_peak_r = peak
+
+        at = when.isoformat() if hasattr(when, 'isoformat') else str(when)
+        new_stop: Optional[float] = None
+
+        # 2) The +1R partial, at the PLANNED level L1 = entry +/- at_r * risk:
+        #    that is where order A's take-profit rests at the broker. A stop
+        #    entry that gapped past the planned entry but short of L1 still
+        #    books at L1 (a smaller profit from its worse fill); one that gapped
+        #    to/through L1 was handled on its fill bar (_scale_out_gap_fill).
+        if not pos.partial_taken:
+            l1 = entry + sign * self.scale_out_at_r * risk_unit
+            if not reached(l1):
+                return
+            px = tp_px(l1)
+            orig = float(pos.position_size)
+            frac = 1.0 if pos.scale_out_single else self.scale_out_fraction
+            if frac >= 1.0:
+                # One order with its take-profit at +1R (minimum lot or
+                # scale_out_fraction >= 1): the whole position closes here.
+                self._close_at(pos, px, when, 'scale_out', events)
+                return
+            self._take_partial(pos, px, when, events, frac)
+            new_stop = better(new_stop, fill)
+
+        # 3) The runner.
+        if self.runner_target_r:
+            tgt = entry + sign * float(self.runner_target_r) * risk_unit
+            if reached(tgt):
+                self._close_at(pos, tp_px(tgt), when, 'runner_target', events)
+                return
+
+        if self.runner_trail == 'r_steps' and pos.runner_peak_r >= 2.0 - 1e-9:
+            k = int(math.floor(pos.runner_peak_r + 1e-9)) - 1
+            if k >= 1:
+                lock = entry + sign * k * risk_unit
+                effective = better(new_stop, float(pos.current_stop))
+                if (lock > effective + 1e-12) if is_long else (lock < effective - 1e-12):
+                    pos.trail_stop_level = lock
+                    new_stop = better(new_stop, lock)
+                    events.setdefault('partials', []).append({
+                        'event': 'stop_moved', 'position_id': pos.id, 'symbol': pos.symbol,
+                        'direction': pos.direction.value, 'price': lock,
+                        'fraction': None, 'pnl': 0.0, 'r_booked': 0.0,
+                        'new_stop': lock, 'new_stop_r': float(k),
+                        'peak_r': pos.runner_peak_r, 'at': at,
+                        'entry_price': entry, 'stop_price': float(pos.stop_price),
+                        'fill_price': fill,
+                    })
+                    logger.info(f"[{pos.symbol}] Runner peak +{pos.runner_peak_r:.2f}R: stop -> "
+                                f"{lock:.5f} (+{k}R locked) from next bar")
+
+        # Apply now; this bar's stop test already ran, so in effect it starts
+        # with the next bar. Never loosen a stop.
+        if new_stop is not None:
+            if (new_stop > pos.current_stop) if is_long else (new_stop < pos.current_stop):
+                pos.current_stop = new_stop
+
+    def _take_partial(self, pos: 'Position', px: float, when: datetime,
+                      events: Dict[str, List[Dict]], frac: float,
+                      gap_fill: bool = False) -> float:
+        """Close `frac` of the ORIGINAL size at `px`, book it to the account now
+        and mark the position partialled. Returns the breakeven stop (the fill);
+        the caller applies it (from the next bar)."""
+        is_long = pos.direction == TradeDirection.LONG
+        sign = 1.0 if is_long else -1.0
+        entry = float(pos.entry_price)
+        fill = pos.fill_price if pos.fill_price is not None else entry
+        risk_unit = abs(entry - float(pos.stop_price))
+        orig = float(pos.position_size)
+        qty = orig * frac
+        pnl = (px - fill) * sign * qty
+        pos.realized_pnl += pnl
+        pos.partial_taken = True
+        pos.partial_qty = qty
+        pos.partial_price = px
+        pos.partial_time = to_utc(when)
+        pos.position_size = orig - qty
+        pos.breakeven_triggered = True
+        pos.management_mode = 'scale_out'
+        # Booked to the account NOW, as the broker realises a partial close
+        # when it happens (balance, daily P&L, progress to target).
+        # _close_position then books only the runner (realized - booked).
+        pos.booked_pnl += pnl
+        self._book_to_account(pnl)
+        at = when.isoformat() if hasattr(when, 'isoformat') else str(when)
+        l1 = entry + sign * self.scale_out_at_r * risk_unit
+        ev = {
+            'event': 'partial_close', 'position_id': pos.id, 'symbol': pos.symbol,
+            'direction': pos.direction.value, 'price': px,
+            'fraction': frac, 'pnl': pnl,
+            'r_booked': pnl / (orig * risk_unit) if orig > 0 and risk_unit > 0 else 0.0,
+            'at_r': self.scale_out_at_r, 'l1': l1,
+            'new_stop': fill,
+            'new_stop_r': (fill - entry) * sign / risk_unit if risk_unit > 0 else 0.0,
+            'at': at,
+            'entry_price': entry, 'stop_price': float(pos.stop_price),
+            'fill_price': fill, 'runner_fraction': 1.0 - frac,
+        }
+        if gap_fill:
+            ev['gap_fill'] = True
+        events.setdefault('partials', []).append(ev)
+        logger.info(f"[{pos.symbol}] Scale-out: {frac:.0%} closed at {px:.5f} "
+                    f"(+{self.scale_out_at_r:g}R{' gap fill' if gap_fill else ''}), "
+                    f"PnL={pnl:.2f}; stop -> breakeven {fill:.5f} from next bar")
+        return fill
+
+    def _scale_out_gap_fill(self, pos: 'Position', when: datetime,
+                            events: Dict[str, List[Dict]]) -> Optional[float]:
+        """On the FILL bar of a scale_out order whose fill is already at or
+        through the planned +1R (a stop entry that gapped): order A's
+        take-profit (planned +1R) is instantly marketable, so the broker closes
+        it at the fill. Book the partial there ($0) -- or, for a single-order
+        position, close everything there. Returns the breakeven stop to apply
+        after the fill bar's stop check, else None. Tags the fill event."""
+        if not self.scale_out or pos.partial_taken:
+            return None
+        entry = float(pos.entry_price)
+        risk_unit = abs(entry - float(pos.stop_price))
+        fill = pos.fill_price
+        if fill is None or not risk_unit > 0:
+            return None
+        is_long = pos.direction == TradeDirection.LONG
+        sign = 1.0 if is_long else -1.0
+        l1 = entry + sign * self.scale_out_at_r * risk_unit
+        if not ((fill >= l1) if is_long else (fill <= l1)):
+            return None
+        for f in reversed(events.get('fills') or []):
+            if f.get('position_id') == pos.id:
+                f['gapped_past_l1'] = True
+                f['l1'] = l1
+                break
+        frac = 1.0 if pos.scale_out_single else self.scale_out_fraction
+        if frac >= 1.0:
+            self._close_at(pos, fill, when, 'scale_out', events)
+            return None
+        return self._take_partial(pos, fill, when, events, frac, gap_fill=True)
+
     def _close_at(self, pos: 'Position', exit_px: float, when: datetime, reason: str,
                   events: Dict[str, List[Dict]]) -> None:
         """Close the remaining size at `exit_px` on the bar starting `when`."""
@@ -1346,7 +1705,7 @@ class PaperTrader:
         normal max age plus `grace_days` (covers a weekend), cancel it anyway.
         """
         now = to_utc(now) if now is not None else utcnow()
-        events: Dict[str, List[Dict]] = {'fills': [], 'closed': [], 'cancelled': []}
+        events: Dict[str, List[Dict]] = new_events()
         for pos in list(self.positions.values()):
             if pos.status != TradeStatus.PENDING:
                 continue
@@ -1376,9 +1735,14 @@ class PaperTrader:
             # a loss. The strategy moves to BE early, so scratches are common.
             self.scratch_trades += 1
 
-        self.closed_pnl_total += pos.realized_pnl
+        # A scale-out partial was already credited to the account when it
+        # happened (pos.booked_pnl); book only what is left. Ladder / fixed
+        # trades never pre-book, so this is their whole realized_pnl.
+        unbooked = pos.realized_pnl - (pos.booked_pnl or 0.0)
+        pos.booked_pnl = pos.realized_pnl
+        self.closed_pnl_total += unbooked
         self.balance = self.initial_balance + self.closed_pnl_total
-        self.daily_pnl += pos.realized_pnl
+        self.daily_pnl += unbooked
         self.daily_trades += 1
 
         if self.balance > self.peak_balance:
@@ -1499,7 +1863,8 @@ class PaperTrader:
             d = asdict(p)
             # Dashboard reads 'unrealized_pnl' but Position only tracks realized;
             # leave None so the UI shows '--' until prices drive an update.
-            d['unrealized_pnl'] = d.get('realized_pnl') or 0.0
+            # A booked scale-out partial is already in the balance, not open P&L.
+            d['unrealized_pnl'] = (d.get('realized_pnl') or 0.0) - (d.get('booked_pnl') or 0.0)
             out.append(d)
         return out
 
@@ -1550,6 +1915,11 @@ class PaperTrader:
             symbol_zones: mapping of symbol -> list of detected zones, each
                 with keys zone_type/proximal/distal.
         """
+        if not self.ladder:
+            # fixed never partials; scale_out's runner trails in whole-R steps
+            # only (stop_loss.runner_trail) -- a zone trail would contradict
+            # what the alert told the user to do.
+            return
         for pos in self.positions.values():
             if pos.status != TradeStatus.ACTIVE or not pos.partial_taken:
                 continue

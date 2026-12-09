@@ -36,7 +36,6 @@ daily status time.
 from __future__ import annotations
 
 import argparse
-import goat_hero
 import json
 import math
 import os
@@ -57,6 +56,33 @@ try:
 except Exception as _chart_exc:  # pragma: no cover - depends on environment
     print(f"[discord] charts disabled: {_chart_exc}", file=sys.stderr)
     draw_chart = None
+
+# Trade-management settings: the ONE reader shared with the paper trader and
+# the charts (stop_loss.management in BP_config.yaml), so the alert describes
+# what the paper trader actually does. Pure python + yaml; the fallback only
+# guards a broken checkout.
+try:
+    from BP_management import (resolve_management, scale_out_levels, fmt_r as _fmt_r,
+                               trade_management, trade_mode, split_lots as _bm_split_lots,
+                               for_trade as _for_trade, is_single_order as _is_single)
+except Exception as _mg_exc:  # pragma: no cover - depends on environment
+    print(f"[discord] management settings unavailable: {_mg_exc}", file=sys.stderr)
+    resolve_management = None
+    scale_out_levels = None
+    trade_management = None
+    _bm_split_lots = None
+
+    def trade_mode(_t):
+        return None
+
+    def _for_trade(m, _o):
+        return dict(m or {})
+
+    def _is_single(_o):
+        return False
+
+    def _fmt_r(r):
+        return f"{r:g}"
 
 # ── Paths ──────────────────────────────────────────────────────────────
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -304,8 +330,15 @@ def _order_fill_rule(label: str) -> str:
     }.get(label, "")
 
 
+# Close reasons that only the scale_out path produces, spelled out (the
+# fixed / ladder reasons print unchanged).
+_REASON_TEXT = {"scale_out": "+1R TP (100%)", "breakeven_gap": "breakeven (gapped)",
+                "runner_target": "runner TP"}
+
+
 def _reason(p: Dict) -> str:
-    return str(p.get("close_reason") or "").strip() or MISSING
+    r = str(p.get("close_reason") or "").strip()
+    return _REASON_TEXT.get(r, r) or MISSING
 
 
 def _targets3(p: Dict) -> Tuple:
@@ -316,10 +349,148 @@ def _targets3(p: Dict) -> Tuple:
     return t[0], t[1], t[2]
 
 
-def _levels_line(p: Dict) -> str:
-    t1, t2, t3 = _targets3(p)
+def _levels_line(p: Dict, m: Optional[Dict] = None) -> Optional[str]:
+    """The level line of an order/position in the mode it trades under.
+    fixed / ladder (or no settings): SL + T1/T2/T3, unchanged. scale_out: SL,
+    the +1R take and what the runner does -- there is no T2/T3 take-profit.
+    None for a partialled scale_out runner (its Booked / Runner lines say it)."""
     sl = p.get("current_stop", p.get("stop_price"))
+    if _is_scale_out(m):
+        if p.get("partial_taken"):
+            return None
+        mm = _for_trade(dict(_mgmt(), **m) if "runner_trail" not in m else m, p)
+        lv = None
+        e, st = _num(p.get("entry_price")), _num(p.get("stop_price"))
+        if scale_out_levels is not None and e is not None and st is not None:
+            lv = scale_out_levels(e, st, _is_long(p), mm)
+        if lv:
+            r1 = _fmt_r(lv["l1_r"])
+            if lv.get("single"):
+                return f"         SL:{_px(sl)}  TP +{r1}R (100%):{_px(lv['l1'])}"
+            return (f"         SL:{_px(sl)}  +{r1}R({_frac_txt(lv['fraction'])}):"
+                    f"{_px(lv['l1'])}  {_runner_short(lv, mm)}")
+    t1, t2, t3 = _targets3(p)
     return f"         SL:{_px(sl)}   T1:{_px(t1)}  T2:{_px(t2)}  T3:{_px(t3)}"
+
+
+def _runner_short(lv: Dict, m: Dict) -> str:
+    """'runner: no TP, 1R trail' / 'runner TP +3R:<px>' / 'runner: no TP, at BE'."""
+    if lv.get("runner_target") is not None:
+        return f"runner TP +{_fmt_r(lv['runner_target_r'])}R:{_px(lv['runner_target'])}"
+    if (m or {}).get("runner_trail") == "r_steps":
+        return "runner: no TP, 1R trail"
+    return "runner: no TP, stop at BE"
+
+
+def _row_mode(p: Dict, m: Optional[Dict]) -> Dict:
+    """Settings for one filled position: the mode it ran under (stamped at
+    fill), else the scan's."""
+    mm = dict(m) if m else dict(_mgmt())
+    tm = trade_mode(p)
+    if tm and tm != mm.get("mode"):
+        mm["mode"] = tm
+    return mm
+
+
+# ── trade management (2026-09-28) ─────────────────────────────────────────
+
+def _mgmt(scan: Optional[Dict] = None, s: Optional[Dict] = None,
+          mgmt: Optional[Dict] = None) -> Dict:
+    """Management settings for a message: an explicit dict, else what the
+    signal / scan was produced under (run_scanner publishes results
+    ['management']), else BP_config.yaml. Same reader as the paper trader."""
+    cands = [mgmt, (s or {}).get("management") if isinstance(s, dict) else None,
+             (scan or {}).get("management") if isinstance(scan, dict) else None]
+    if resolve_management is not None:
+        return resolve_management(*cands)
+    for c in cands:
+        if isinstance(c, dict) and c.get("mode"):
+            return c
+    return {"mode": "fixed"}
+
+
+def _is_scale_out(m: Optional[Dict]) -> bool:
+    return bool(m) and m.get("mode") == "scale_out"
+
+
+def _frac_txt(f) -> str:
+    f = _num(f)
+    return f"{f * 100:g}%" if f is not None else MISSING
+
+
+def _is_long(p: Dict) -> bool:
+    return str(p.get("direction", "")).lower() == "long"
+
+
+def _r_of(p: Dict, price) -> Optional[float]:
+    """R of `price` from the planned entry, in units of the planned risk."""
+    e, st, x = _num(p.get("entry_price")), _num(p.get("stop_price")), _num(price)
+    if e is None or st is None or x is None or e == st:
+        return None
+    return (x - e) * (1.0 if _is_long(p) else -1.0) / abs(e - st)
+
+
+def _stop_r_label(p: Dict, stop) -> str:
+    """'breakeven' / '+1R locked' / '+0.37R' for a runner stop. Breakeven is
+    the FILL (a gapped stop entry's breakeven is not the planned entry)."""
+    r = _r_of(p, stop)
+    if r is None:
+        return MISSING
+    fr = _r_of(p, p.get("fill_price"))
+    if abs(r) < 0.05 or (fr is not None and abs(r - fr) < 0.02):
+        return "breakeven"
+    if abs(r - round(r)) < 0.02:
+        return f"{round(r):+d}R locked"
+    return f"{r:+.2f}R"
+
+
+def _scale_out_booked(p: Dict) -> Optional[Tuple[float, float, float]]:
+    """(fraction closed, $ booked, R booked) of a partialled SCALE-OUT
+    position/trade; None for anything else (a ladder T2 partial keeps its
+    unchanged text)."""
+    if not p.get("partial_taken") or trade_mode(p) != "scale_out":
+        return None
+    pq, rem = _num(p.get("partial_qty")) or 0.0, _num(p.get("position_size")) or 0.0
+    orig = pq + rem
+    if orig <= 0:
+        return None
+    e, st = _num(p.get("entry_price")), _num(p.get("stop_price"))
+    fill = _num(p.get("fill_price"))
+    fill = fill if fill is not None else e
+    px = _num(p.get("partial_price"))
+    if e is None or st is None or px is None or fill is None or e == st:
+        return None
+    sign = 1.0 if _is_long(p) else -1.0
+    usd = (px - fill) * sign * pq
+    return pq / orig, usd, usd / (orig * abs(e - st))
+
+
+def _r_txt(r: Optional[float]) -> str:
+    """+1R / +1.5R / -0.25R: 2 decimals at most, no rounding to whole R."""
+    if r is None:
+        return MISSING
+    return f"{round(r, 2):+g}R"
+
+
+def _runner_exit_text(p: Dict) -> str:
+    reason = str(p.get("close_reason") or "").strip().lower()
+    xr = _r_of(p, p.get("close_price"))
+    if reason == "breakeven":
+        return "runner breakeven"
+    if reason == "breakeven_gap":
+        return (f"runner gapped through breakeven, out at {_px(p.get('close_price'))} "
+                f"({_r_txt(xr)})")
+    if reason == "trail":
+        lock = _r_of(p, p.get("current_stop"))
+        if xr is not None and lock is not None and abs(xr - lock) > 0.05:
+            return (f"runner gapped through the {_stop_r_label(p, p.get('current_stop'))}"
+                    f" stop, out at {_px(p.get('close_price'))} ({_r_txt(xr)})")
+        return f"runner stopped at {_stop_r_label(p, p.get('close_price'))}"
+    if reason == "runner_target":
+        return f"runner target {_r_txt(xr)}" if xr is not None else "runner target"
+    if xr is not None:
+        return f"runner {reason or 'closed'} {xr:+.2f}R"
+    return f"runner {reason or 'closed'}"
 
 
 # ───────────────────────────────────────────────────────────────────────
@@ -337,16 +508,13 @@ def header_block(scan_time_iso: Optional[str], title: str = "STATUS") -> str:
 
 def account_block(account: Dict, now_utc: Optional[datetime] = None) -> str:
     """Equity, deposited capital, return %, and the FP Trading Objectives."""
-    if "goat_hero" in account:
-        return goat_hero.status(account["goat_hero"])
     pf = account.get("prop_firm", {}) or {}
-    balance = _num(account.get("balance"))
+    equity = _num(account.get("balance"))
     initial = _num(pf.get("account_size"))
     if initial is None:
-        initial = balance
+        initial = equity
     closed_pnl = _num(account.get("closed_pnl", account.get("total_pnl")))
     open_pnl = _num(account.get("open_pnl"))
-    equity = balance + (open_pnl or 0.0) if balance is not None else None
 
     overall_return_pct = ((equity - initial) / initial * 100
                           if equity is not None and initial else None)
@@ -532,12 +700,12 @@ def signal_verdict(s: Dict) -> Tuple[str, str]:
 def _signal_verdict_header() -> List[str]:
     return [
         "NEW SIGNALS THIS SCAN",
-        "  Paper order status is shown for each setup.",
+        "  [TAKE] = pinged + paper-traded. No signal is skipped or downgraded.",
         "",
     ]
 
 
-def _format_signal_block(s: Dict, take_bar: float) -> str:
+def _format_signal_block(s: Dict, take_bar: float, mgmt: Optional[Dict] = None) -> str:
     """Render ONE signal's full block (entry/SL/TP1-3 + risk + R:R + bias).
 
     Kept as a standalone, never-split unit so callers can truncate on whole
@@ -545,14 +713,6 @@ def _format_signal_block(s: Dict, take_bar: float) -> str:
     the "Risk (actual)" line) produced garbled, half-written output."""
     sym  = s.get("display_name") or s.get("symbol", "?")
     dir_ = str(s.get("direction", "?")).upper()
-    if s.get("hero_watch"):
-        return (f"  {sym}  |  {order_label(s)}  |  WATCH ONLY\n"
-                f"    Reference price: {_px(s.get('current_price'))}\n"
-                f"    Entry: {_px(s['entry_price'])}   SL: {_px(s['stop_price'])}   TP: {_px(s['targets'][1])}\n"
-                "    MT5 disconnected: no lot size or account risk check. No broker order.\n"
-                "    Following the levels on the strategy chart.")
-    if "paper_trade_id" in s and not s["paper_trade_id"]:
-        return f"  {sym:14s}  {dir_:5s}\n    Not paper-traded: no new paper order was placed."
     entry = _num(s.get("entry_price"))
     stop  = _num(s.get("stop_price"))
     targets = [_num(t) for t in (s.get("targets") or [])]
@@ -576,17 +736,44 @@ def _format_signal_block(s: Dict, take_bar: float) -> str:
     _now = _num(s.get("current_price"))
     if _now is not None:
         out.append(f"    Price now      : {fmt_price(_now, 12)}")
+    m = _for_trade(_mgmt(s=s, mgmt=mgmt), s)      # single-order: 100% at +1R
+    if _is_scale_out(m) and not _is_single(s) and _bm_split_lots is not None \
+            and _num(s.get("lot_size")) and (_num(m.get("scale_out_fraction")) or 0) < 1 \
+            and _bm_split_lots(s.get("lot_size"), m.get("scale_out_fraction")) is None:
+        # Normally run_scanner flags this (scale_out_unsplittable) and the paper
+        # trader follows the flag; an unflagged minimum lot still cannot be
+        # placed as 2 orders, so never print an impossible instruction.
+        m = _for_trade(m, {"scale_out_unsplittable": True})
+        m["_unsplittable"] = True
+    elif _is_scale_out(m) and _is_single(s):
+        m["_unsplittable"] = True
+    lv = None
+    if _is_scale_out(m) and scale_out_levels is not None and entry is not None \
+            and stop is not None:
+        lv = scale_out_levels(entry, stop, dir_ == "LONG", m)
     out.append(f"    Entry          : {fmt_price(entry, 12)}")
     out.append(f"    Stop Loss      : {fmt_price(stop, 12)}")
-    for i, t in enumerate(targets[:3], 1):
-        out.append(f"    Target {i} ({i}R)  : {fmt_price(t, 12)}")
+    if lv:
+        # scale_out (2026-09-28): the engine's 1R/2R/3R targets are not
+        # take-profits any more. Show what the paper trader will actually do.
+        r1 = _fmt_r(lv["l1_r"])
+        if lv.get("single"):
+            _l = "+" + r1 + "R close 100%"
+            out.append(f"    {_lab(_l)}{fmt_price(lv['l1'], 12)}  trade done")
+        else:
+            _l = "+" + r1 + "R close " + _frac_txt(lv["fraction"])
+            out.append(f"    {_lab(_l)}{fmt_price(lv['l1'], 12)}  stop -> BE")
+        for peak_r, peak_px, lock_r, _lock_px in lv["locks"]:
+            _l = "+" + _fmt_r(peak_r) + "R runner"
+            out.append(f"    {_lab(_l)}{fmt_price(peak_px, 12)}  stop -> +{_fmt_r(lock_r)}R")
+        if lv["runner_target"] is not None:
+            _tl = "+" + _fmt_r(lv["runner_target_r"]) + "R runner TP"
+            out.append(f"    {_lab(_tl)}{fmt_price(lv['runner_target'], 12)}  close the rest")
+    else:
+        for i, t in enumerate(targets[:3], 1):
+            out.append(f"    Target {i} ({i}R)  : {fmt_price(t, 12)}")
     # The number to type into FundingPips. Shown prominently.
-    if lot_size and s.get("hero"):
-        out.append(f"    GOAT MT5 {s['broker_symbol']}  {fmt_qty(lot_size,min_dp=2)} lots")
-        out.append(f"    Planned SL loss incl. spread/fees: ${risk_actual:.2f} ({100*risk_actual/s['hero_balance']:.3f}%)")
-        out.append(f"    Estimated margin: ${s['hero_margin']:.2f}. Recheck ticket before entry.")
-        out.append("    Review window: 2 minutes. Keep the protective stop active.")
-    elif lot_size:
+    if lot_size:
         out.append(f"    >> LOT SIZE    : {fmt_qty(lot_size, min_dp=2):>12} lots")
         if units is not None:
             out.append(f"       (units)     : {fmt_qty(units):>12}")
@@ -611,20 +798,110 @@ def _format_signal_block(s: Dict, take_bar: float) -> str:
         note = s.get("sizing_note")
         if note:
             out.append(f"        {str(note)[:48]}")
-    out.append(f"    R:R (to T2)    : " + (f"1:{rr_t2:>5.2f}" if rr_t2 is not None else MISSING))
-    out.append("    >> MANAGEMENT  : stop never moves; close 100% at Target 2")
+    if lv:
+        out.extend(_scale_out_management_lines(lv, m, lot_size))
+    else:
+        out.append(f"    R:R (to T2)    : " + (f"1:{rr_t2:>5.2f}" if rr_t2 is not None else MISSING))
+        if (m or {}).get("mode") == "ladder":
+            out.extend(_ladder_lines(m))
+        else:
+            out.append("    >> MANAGEMENT  : stop never moves; close 100% at Target 2")
     if composite:
         out.append(f"    Composite      : {float(composite):>5.2f} / 10")
     return "\n".join(out)
 
 
-def new_signals_block(new_signals: List[Dict]) -> str:
+def _lab(label: str) -> str:
+    """'label          : ' -- padded to the signal block's column; a label
+    of 15+ characters keeps a space before the colon."""
+    return f"{label:15s}: " if len(label) < 15 else f"{label} : "
+
+
+# ladder (pre-2026-09-27 path, BP_paper_trader): breakeven at half of T1
+# (breakeven_at_half_target, default) or T1, 50% at T2, the rest trails 1R
+# behind price and closes at T3.
+def _ladder_be(m: Optional[Dict]) -> str:
+    return "half-way to T1" if (m or {}).get("ladder_be_at_half", True) else "T1"
+
+
+def _ladder_lines(m: Optional[Dict]) -> List[str]:
+    return ["    >> MANAGEMENT  (ladder):",
+            f"       stop to breakeven at {_ladder_be(m)};",
+            "       close 50% at T2, trail the rest 1R",
+            "       behind price, close it at T3"]
+
+
+def _split_lots(lot, frac) -> Optional[Tuple[float, float]]:
+    """(lots of order A, lots of order B) for a scale-out split, in 0.01 lot
+    steps; None when the lot is unknown or too small to split (same helper
+    run_scanner uses to flag the signal scale_out_unsplittable)."""
+    if _bm_split_lots is not None:
+        return _bm_split_lots(lot, frac)
+    lot, frac = _num(lot), _num(frac)
+    if lot is None or frac is None or lot <= 0 or frac >= 1:
+        return None
+    a = round(round(lot * frac / 0.01) * 0.01, 2)
+    b = round(lot - a, 2)
+    if a < 0.01 or b < 0.01:
+        return None
+    return a, b
+
+
+def _scale_out_management_lines(lv: Dict, m: Dict, lot=None) -> List[str]:
+    """The truthful R:R + management lines of a scale_out signal, and how to
+    place it at a broker that allows ONE take-profit per order (MT5): split it
+    into two orders on the same entry and stop. A lot that cannot be split
+    (minimum lot, or scale_out_fraction >= 1) is ONE order with its TP at +1R
+    -- the paper trader manages that trade the same way."""
+    r1 = _fmt_r(lv["l1_r"])
+    if lv.get("single"):
+        why = ("Minimum lot: cannot split into 2 orders" if m.get("_unsplittable")
+               else "Scale-out fraction is 100%")
+        return [f"    First take     : +{r1}R on 100% (no runner)",
+                f"    >> PLACE AS 1 ORDER: TP +{r1}R {_px(lv['l1'])}",
+                f"       {why}: the bot closes",
+                f"       100% at +{r1}R; stop never moves."]
+    frac, rest = _frac_txt(lv["fraction"]), _frac_txt(1.0 - lv["fraction"])
+    runner = ("runner open" if lv["runner_target"] is None
+              else f"runner to +{_fmt_r(lv['runner_target_r'])}R")
+    b_tp = ("no take-profit (runner)" if lv["runner_target"] is None
+            else f"TP +{_fmt_r(lv['runner_target_r'])}R {_px(lv['runner_target'])}")
+    split = _split_lots(lot, lv["fraction"])
+    out = [f"    First take     : +{r1}R on {frac}; {runner}",
+           "    >> PLACE AS 2 ORDERS (same entry + stop):"]
+    if split:
+        out += [f"       A {fmt_qty(split[0], min_dp=2)} lots, TP +{r1}R {_px(lv['l1'])}",
+                f"       B {fmt_qty(split[1], min_dp=2)} lots, {b_tp}"]
+    else:
+        out += [f"       A {frac} of the size, TP +{r1}R {_px(lv['l1'])}",
+                f"       B {rest} of the size, {b_tp}"]
+    out += ["    >> MANAGEMENT  (scale-out):",
+            f"       At +{r1}R: {_px(lv['l1'])} close {frac} + stop to breakeven"]
+    if m.get("runner_trail") == "r_steps":
+        steps = ", ".join(f"+{_fmt_r(a)}R -> stop +{_fmt_r(c)}R" for a, _b, c, _d in lv["locks"])
+        if steps:
+            out.append(f"       Runner {rest} trails in 1R steps:")
+            out.append(f"       {steps}, ...")
+        else:
+            out.append(f"       Runner {rest} stays at breakeven until its TP")
+    else:
+        out.append(f"       Runner {rest} stays at breakeven (no trail)")
+    if lv["runner_target"] is None:
+        out.append("       No runner take-profit: it exits on its stop.")
+    else:
+        out.append(f"       Runner closes at +{_fmt_r(lv['runner_target_r'])}R "
+                   f"{_px(lv['runner_target'])}")
+    out.append("       Move the stop at the broker when the bot says so.")
+    return out
+
+
+def new_signals_block(new_signals: List[Dict], mgmt: Optional[Dict] = None) -> str:
     """One block per signal. Show entry/SL/TP1/T2/T3 + risk + R:R + bias."""
     if not new_signals:
         return ""
     _take_bar = _load_min_composite()
     header = _signal_verdict_header()
-    body = "\n\n".join(_format_signal_block(s, _take_bar) for s in new_signals)
+    body = "\n\n".join(_format_signal_block(s, _take_bar, mgmt) for s in new_signals)
     return "\n".join(header) + "\n" + body
 
 
@@ -649,13 +926,18 @@ def below_bar_block(scan: Dict) -> str:
     return "\n".join(out)
 
 
-def open_positions_block(positions: List[Dict]) -> str:
+def open_positions_block(positions: List[Dict], mgmt: Optional[Dict] = None) -> str:
     """Open paper positions, 2 lines each so Entry/SL/T1/T2/T3 all fit even on
     mobile. Line 1 = live status (entry, now, PnL, R); line 2 = the levels so
-    you can still manage/place the trade if you missed the original alert."""
+    you can still manage/place the trade if you missed the original alert.
+    `mgmt` = the scan's settings: rows are drawn in the mode each position
+    trades under (scale_out has no T2/T3 take-profit)."""
     if not positions:
         return "OPEN POSITIONS\n  (none)"
-    out = ["OPEN POSITIONS   (E=entry  Now=live  SL=stop  T1/T2/T3=targets)"]
+    so = _is_scale_out(mgmt) or any(trade_mode(p) == "scale_out" for p in positions
+                                    if isinstance(p, dict))
+    out = ["OPEN POSITIONS   (E=entry  Now=live  SL=stop  "
+           + ("+1R=first take)" if so else "T1/T2/T3=targets)")]
     for i, p in enumerate(positions[:6], 1):   # cap rows for message length
         sym  = (p.get("display_name") or p.get("symbol", "?"))[:10]
         dir_ = str(p.get("direction", "?")).upper()
@@ -665,24 +947,60 @@ def open_positions_block(positions: List[Dict]) -> str:
         now   = p.get("current_price")
         pnl   = p.get("unrealized_pnl", p.get("realized_pnl"))
         r_mult = p.get("r_multiple_open", p.get("trade_r_multiple"))
-        out.append(
-            f"  T{i:04d} {sym:10s} {dir_:5s} E:{_px(entry)}  Now:{_px(now)}  "
-            f"{_signed_money(pnl)}  {_signed_r(r_mult)}"
-        )
-        out.append(_levels_line(p))
+        booked = _scale_out_booked(p)
+        if booked:
+            # A runner: the $ is the runner only (the partial is already in
+            # the balance); the whole trade's R is on its own line below.
+            out.append(
+                f"  T{i:04d} {sym:10s} {dir_:5s} E:{_px(entry)}  Now:{_px(now)}  "
+                f"runner {_signed_money(pnl)}")
+        else:
+            out.append(
+                f"  T{i:04d} {sym:10s} {dir_:5s} E:{_px(entry)}  Now:{_px(now)}  "
+                f"{_signed_money(pnl)}  {_signed_r(r_mult)}"
+            )
+        lvl = _levels_line(p, _row_mode(p, mgmt))
+        if lvl:
+            out.append(lvl)
+        if booked:
+            frac, usd, rb = booked
+            out.append(f"         Booked {_frac_txt(frac)} at {_px(p.get('partial_price'))}: "
+                       f"{_signed_money(usd)} ({_signed_r(rb)})")
+            out.append(f"         Runner {_frac_txt(1.0 - frac)} open, stop "
+                       f"{_px(p.get('current_stop'))} = {_stop_r_label(p, p.get('current_stop'))}")
+            blend = _blended_open(p, booked)
+            if blend is not None:
+                out.append(f"         Whole trade now: {_signed_r(blend[1])} "
+                           f"({_signed_money(blend[0])} incl. booked)")
     if len(positions) > 6:
         out.append(f"  ... and {len(positions) - 6} more open")
     return "\n".join(out)
 
 
-def pending_orders_block(pending: List[Dict]) -> str:
+def _blended_open(p: Dict, booked) -> Optional[Tuple[float, float]]:
+    """($, R) of a partialled position as a whole: the booked partial plus the
+    runner's open P&L, R over the ORIGINAL size and planned risk."""
+    runner_usd = _num(p.get("unrealized_pnl"))
+    pq, rem = _num(p.get("partial_qty")) or 0.0, _num(p.get("position_size")) or 0.0
+    e, st = _num(p.get("entry_price")), _num(p.get("stop_price"))
+    if runner_usd is None or e is None or st is None or e == st or pq + rem <= 0:
+        return None
+    usd = booked[1] + runner_usd
+    return usd, usd / ((pq + rem) * abs(e - st))
+
+
+def pending_orders_block(pending: List[Dict], mgmt: Optional[Dict] = None) -> str:
     """Resting PENDING orders (not filled yet). Shown with the order type and
-    full Entry/SL/T1/T2/T3 so a missed signal can still be placed on
+    the bracket to place, so a missed signal can still be placed on
     FundingPips. These are NOT open trades and carry no risk until price
-    trades to the entry (down/up to a limit, through a stop)."""
+    trades to the entry (down/up to a limit, through a stop). In scale_out a
+    pending order is placed as 2 orders (A: TP at +1R, B: runner), or as ONE
+    order with its TP at +1R when the lot cannot be split."""
     if not pending:
         return ""
-    out = ["PENDING ORDERS   (not filled yet -- place as shown)"]
+    so = _is_scale_out(mgmt)
+    out = ["PENDING ORDERS   (not filled yet -- "
+           + ("place as below)" if so else "place as shown)")]
     for p in pending[:8]:
         sym  = (p.get("display_name") or p.get("symbol", "?"))[:10]
         label = order_label(p)
@@ -690,13 +1008,50 @@ def pending_orders_block(pending: List[Dict]) -> str:
         dist = _num(p.get("distance_pct"))
         dist_s = f"  ({dist:.2f}% away)" if dist is not None else ""
         out.append(f"  {sym:10s} {label:10s} E:{_px(entry)}{dist_s}")
-        out.append(_levels_line(p))
+        lvl = _levels_line(p, mgmt)
+        if lvl:
+            out.append(lvl)
+        if so:
+            out.extend(_pending_split_lines(p, mgmt))
     if len(pending) > 8:
         out.append(f"  ... and {len(pending) - 8} more pending")
     return "\n".join(out)
 
 
-def fills_block(fills: List[Dict]) -> str:
+def _pending_split_lines(p: Dict, m: Dict) -> List[str]:
+    """How to place a pending scale_out order at the broker."""
+    mm = _for_trade(m, p)
+    e, st = _num(p.get("entry_price")), _num(p.get("stop_price"))
+    lv = (scale_out_levels(e, st, _is_long(p), mm)
+          if scale_out_levels is not None and e is not None and st is not None else None)
+    if not lv:
+        return []
+    r1 = _fmt_r(lv["l1_r"])
+    if lv.get("single"):
+        return [f"         ONE order, TP +{r1}R: it closes 100% there"]
+    b_tp = ("no TP" if lv["runner_target"] is None
+            else f"TP +{_fmt_r(lv['runner_target_r'])}R")
+    return [f"         2 orders: A {_frac_txt(lv['fraction'])} TP +{r1}R / "
+            f"B {_frac_txt(1.0 - lv['fraction'])} {b_tp}"]
+
+
+def _gapped_past_l1(p: Dict, m: Optional[Dict]) -> Optional[float]:
+    """Planned +1R of a scale_out fill that was already at/through it (a stop
+    order that gapped), else None."""
+    if not _is_scale_out(m):
+        return None
+    e, st, f = _num(p.get("entry_price")), _num(p.get("stop_price")), _num(p.get("fill_price"))
+    if e is None or st is None or f is None or e == st:
+        return None
+    at_r = _num((m or {}).get("scale_out_at_r")) or 1.0
+    sign = 1.0 if _is_long(p) else -1.0
+    l1 = e + sign * at_r * abs(e - st)
+    if p.get("gapped_past_l1") or (f - l1) * sign >= 0:
+        return _num(p.get("l1")) or l1
+    return None
+
+
+def fills_block(fills: List[Dict], mgmt: Optional[Dict] = None) -> str:
     """Resting orders that FILLED since the last post (pending -> open trade)."""
     if not fills:
         return ""
@@ -708,9 +1063,176 @@ def fills_block(fills: List[Dict]) -> str:
         when = p.get("filled_at") or p.get("fill_time") or p.get("entry_time")
         out.append(f"  {sym:10s} {dir_:5s} {order_label(p):10s} "
                    f"@ {_px(price)}  {fmt_when(when)}")
-        out.append(_levels_line(p))
+        rm = _row_mode(p, mgmt)
+        # The bracket as placed: in scale_out the ORIGINAL stop (a gapped
+        # fill's partial may already have moved it; the lines below say so).
+        row = (dict(p, partial_taken=False, current_stop=p.get("stop_price"))
+               if _is_scale_out(rm) else p)
+        lvl = _levels_line(row, rm)
+        if lvl:
+            out.append(lvl)
+        gap_l1 = _gapped_past_l1(p, rm)
+        if gap_l1 is not None:
+            single = _is_single(p) or (_num(rm.get("scale_out_fraction")) or 0) >= 1
+            out.append(f"    [!] stop order filled past +1R {_px(gap_l1)}: the +1R TP")
+            if single:
+                out.append(f"        was already hit; the bot closed 100% at the fill {_px(price)}")
+                out.append("    >> Broker: close the order at market now")
+            else:
+                out.append(f"        was already hit; the bot closed "
+                           f"{_frac_txt(rm.get('scale_out_fraction'))} at the fill {_px(price)}")
+                out.append("    >> Broker: if order A's TP did not fill, close A at")
+                out.append(f"       market; set the runner's stop to breakeven {_px(price)}")
     if len(fills) > 6:
         out.append(f"  ... and {len(fills) - 6} more filled")
+    return "\n".join(out)
+
+
+def partials_block(partials: List[Dict]) -> str:
+    """Scale-out partial closes at +1R and runner stop moves since the last
+    post (2026-09-28). The user mirrors the paper trades by hand, so every stop
+    move has to be repeated at the broker.
+
+    Every event here is reported for the FIRST time. When the runner has also
+    closed since (runner_closed), the user was never told to move order B's
+    stop to that level, so B is still open at the broker and must be closed
+    at market -- unless the runner closed at its own take-profit, which order
+    B carries too."""
+    if not partials:
+        return ""
+    out = ["PARTIAL CLOSES / STOP MOVES   (repeat at the broker)"]
+    told_close = set()
+
+    def _close_runner_lines(e: Dict, rest: str) -> List[str]:
+        pid = str(e.get("position_id") or e.get("id") or "")
+        reason = str(e.get("close_reason") or "").strip().lower()
+        xp = _px(e.get("close_price")) if e.get("close_price") is not None else MISSING
+        if pid in told_close:
+            return [f"    runner closed since (see CLOSED)"]
+        told_close.add(pid)
+        if reason == "runner_target":
+            return [f"    runner {rest} closed since at its TP {xp} (see CLOSED)",
+                    "    >> Broker: order B's TP closed it; nothing left open"]
+        why = _REASON_TEXT.get(reason, reason) or "stop"
+        return [f"    runner {rest} closed since: stopped at {xp}",
+                f"    ({why}; see CLOSED)",
+                "    >> Broker: order B's stop was never moved there --",
+                "       close order B (the runner) at market now"]
+
+    for e in partials[:8]:
+        sym = (e.get("display_name") or e.get("symbol", "?"))[:10]
+        dir_ = str(e.get("direction", "?")).upper()
+        is_long = dir_ == "LONG"
+        closed = bool(e.get("runner_closed"))
+        cur = _num(e.get("current_stop"))
+        now = _num(e.get("current_price"))
+        if e.get("event") == "partial_close":
+            at_r = _num(e.get("at_r"))
+            if at_r is None:
+                at_r = _r_of(e, e.get("price"))
+            r_txt = f"+{_fmt_r(round(at_r, 2))}R" if at_r is not None else "Target"
+            frac = _num(e.get("fraction"))
+            ftxt = _frac_txt(frac)
+            out.append(f"  {sym:10s} {dir_:5s}  {r_txt} reached: closed {ftxt} "
+                       f"at {_px(e.get('price'))}")
+            out.append(f"    {_signed_money(e.get('pnl'))}, {_signed_r(e.get('r_booked'))} booked"
+                       f"  {fmt_when(e.get('at'))}")
+            if e.get("gap_fill"):
+                out.append(f"    (stop order filled past {r_txt}: order A's TP was")
+                out.append("     instantly marketable, so it closed at the fill)")
+            rest = _frac_txt(1.0 - frac) if frac is not None else "rest"
+            be = _num(e.get("new_stop"))
+            if closed:
+                out.extend(_close_runner_lines(e, rest))
+                continue
+            stop = be
+            if cur is not None and be is not None and \
+                    ((cur > be + 1e-12) if is_long else (cur < be - 1e-12)):
+                # Reported late (a failed post): the runner's stop has moved
+                # on since. Never tell the user to loosen it back to breakeven.
+                stop = cur
+                out.append(f"    stop since moved to {_px(cur)} "
+                           f"({_stop_r_label(e, cur)}), runner {rest} open")
+            else:
+                out.append(f"    stop to breakeven {_px(be)}, runner {rest} open")
+            out.append(f"    >> Broker: close {ftxt} unless order A's TP filled;")
+            out.append(f"       move the runner's stop to {_px(stop)}")
+            out.extend(_through_stop_line(is_long, stop, now))
+        else:
+            nr = _num(e.get("new_stop_r"))
+            lock = (f"{nr:+.0f}R locked" if nr is not None and abs(nr - round(nr)) < 0.02
+                    else (f"{nr:+.2f}R" if nr is not None else MISSING))
+            when = fmt_when(e.get("at")) if e.get("at") else ""
+            out.append(f"  {sym:10s} {dir_:5s}  runner stop -> {_px(e.get('new_stop'))} "
+                       f"({lock})")
+            if when and when != MISSING:
+                out.append(f"    {when}")
+            if closed:
+                out.extend(_close_runner_lines(e, "the rest"))
+            else:
+                out.append(f"    >> Broker: move the runner's stop to {_px(e.get('new_stop'))}")
+                out.extend(_through_stop_line(is_long, _num(e.get("new_stop")), now))
+    if len(partials) > 8:
+        out.append(f"  ... and {len(partials) - 8} more")
+    return "\n".join(out)
+
+
+def _through_stop_line(is_long: bool, stop, now) -> List[str]:
+    """A warning when the live price is already beyond the stop the user is
+    told to set: a broker rejects such a stop, and the bot closes the runner
+    at the next bar's open anyway."""
+    if stop is None or now is None:
+        return []
+    if (now < stop) if is_long else (now > stop):
+        return [f"    [!] price {_px(now)} is already past it:",
+                "        close the runner at market"]
+    return []
+
+
+def mode_change_block(info: Optional[Dict]) -> str:
+    """One-time notice when the trade management changed since the last post:
+    orders / positions announced under the old text are now managed under the
+    new mode, and the broker side must be changed by hand."""
+    if not info:
+        return ""
+    old = info.get("old") or "an earlier setting"
+    new = info.get("new") or "?"
+    names = {"scale_out": "scale-out", "fixed": "fixed bracket", "ladder": "ladder"}
+    out = [f"MANAGEMENT CHANGED: {names.get(old, old)} -> {names.get(new, new)}",
+           "  Orders/positions below were announced under the old",
+           "  text and are now managed the new way."]
+    m = info.get("settings") or {}
+    for o in (info.get("orders") or [])[:8]:
+        sym = (o.get("display_name") or o.get("symbol", "?"))[:10]
+        lab = (order_label(o) if _status(o) != "active"
+               else f"{str(o.get('direction', '?')).upper()} open")
+        out.append(f"  {sym:10s} {lab:10s} E:{_px(o.get('entry_price'))}"
+                   f"  SL:{_px(o.get('current_stop', o.get('stop_price')))}")
+        if new == "scale_out" and o.get("partial_taken"):
+            out.append(f"    partial already taken; the rest is now a runner,")
+            out.append(f"    stop {_px(o.get('current_stop'))} (trails in 1R steps)")
+        elif new == "scale_out":
+            lv = None
+            e, st = _num(o.get("entry_price")), _num(o.get("stop_price"))
+            if scale_out_levels is not None and e is not None and st is not None:
+                lv = scale_out_levels(e, st, _is_long(o), _for_trade(m, o))
+            r1 = _fmt_r((lv or {}).get("l1_r") or 1.0)
+            l1 = _px(lv["l1"]) if lv else MISSING
+            if lv and lv.get("single"):
+                out.append(f"    move its take-profit to +{r1}R {l1}:")
+                out.append("    the whole order closes there (lot too small to split)")
+                continue
+            frac = _frac_txt((lv or {}).get("fraction", 0.5))
+            out.append(f"    remove its old take-profit; at +{r1}R {l1}")
+            out.append(f"    close {frac} + stop to breakeven; the rest")
+            out.append("    runs (the bot posts every stop move)")
+        elif new == "fixed":
+            out.append("    stop never moves; take-profit 100% at Target 2")
+        else:
+            out.append(f"    ladder: breakeven at {_ladder_be(m)}, 50% at T2,")
+            out.append("    trail the rest 1R behind price, close it at T3")
+    if len(info.get("orders") or []) > 8:
+        out.append(f"  ... and {len(info['orders']) - 8} more")
     return "\n".join(out)
 
 
@@ -739,9 +1261,6 @@ def closed_block(closed_this_scan: List[Dict]) -> str:
     for p in closed_this_scan[:6]:
         sym = (p.get("display_name") or p.get("symbol", "?"))[:10]
         dir_ = str(p.get("direction", "?")).upper()
-        if p.get("position_size") == 0 and p.get("risk_amount") == 0:
-            out.append(f"  {sym:10s} {dir_:5s}  {_reason(p)} at {_px(p.get('close_price'))} (chart only)")
-            continue
         pnl = _num(p.get("realized_pnl"))
         pnl_s = (f"{('+' if pnl >= 0 else '-')}${abs(pnl):>8,.2f}"
                  if pnl is not None else f"{MISSING:>10}")
@@ -754,15 +1273,47 @@ def closed_block(closed_this_scan: List[Dict]) -> str:
         out.append(
             f"  {sym:10s}  {dir_:5s}  {pnl_s}  {r_s}  {_reason(p)}"
         )
+        booked = _scale_out_booked(p)
+        if booked:
+            # Blended scale-out result, e.g. "+0.50R: 50% at +1R, runner breakeven".
+            pr = _r_of(p, p.get("partial_price"))
+            pr_s = f"{pr:+.0f}R" if pr is not None and abs(pr - round(pr)) < 0.02 else (
+                f"{pr:+.2f}R" if pr is not None else MISSING)
+            fl, pp = _num(p.get("fill_price")), _num(p.get("partial_price"))
+            if fl is not None and pp is not None and abs(pp - fl) < 1e-12 \
+                    and pr is not None and pr > 0:
+                pr_s = "the fill (gapped past +1R)"
+            tot = f"{r_mult:+.2f}R" if r_mult is not None else MISSING
+            out.append(f"      = {tot}: {_frac_txt(booked[0])} at {pr_s}, {_runner_exit_text(p)}")
     return "\n".join(out)
 
 
-def track_record_block(history: List[Dict]) -> str:
+def track_record_block(history: List[Dict], mgmt: Optional[Dict] = None) -> str:
     if not history:
+        m = _mgmt(mgmt=mgmt)
+        if _is_scale_out(m):
+            at = _fmt_r(m.get("scale_out_at_r") or 1.0)
+            if (_num(m.get("scale_out_fraction")) or 0) >= 1:
+                how = f"  Each position closes 100% at +{at}R or at its stop (stop never moves)."
+            else:
+                if m.get("runner_target_r"):
+                    run = (f"the runner closes at +{_fmt_r(m['runner_target_r'])}R or on its "
+                           "stop")
+                else:
+                    run = "the runner has no TP and exits on its stop"
+                trail = ("trails in 1R steps" if m.get("runner_trail") == "r_steps"
+                         else "stop stays at breakeven")
+                how = (f"  {_frac_txt(m.get('scale_out_fraction'))} closes at +{at}R "
+                       f"(stop to breakeven);\n  {run} ({trail}).")
+        elif (m or {}).get("mode") == "ladder":
+            how = (f"  Ladder: breakeven at {_ladder_be(m)}, 50% at T2, the rest trails\n"
+                   "  1R behind price and closes at T3 (or on its stop).")
+        else:
+            how = "  Each position closes at its stop or 100% at Target 2 (stop never moves)."
         return (
             "TRACK RECORD\n"
             "  No completed trades yet. Building track record.\n"
-            "  Each position closes at its stop or 100% at Target 2 (stop never moves)."
+            + how
         )
     out = ["TRACK RECORD (last 5 trades)   (E=entry  SL=stop  X=exit)"]
     for p in history[-5:][::-1]:
@@ -795,6 +1346,12 @@ def footer_block(scan: Dict) -> str:
     if below:
         base += (f"\n{len(below)} setup(s) below your quality bar "
                  f"(composite < {minc:g}) were not alerted.")
+    # A rejected stop_loss setting (unknown mode, nonsense scale_out numbers)
+    # falls back to 'fixed'; say so loudly, a bad revert must be visible.
+    errs = (scan.get("management") or {}).get("errors") if isinstance(
+        scan.get("management"), dict) else None
+    for e in (errs or [])[:3]:
+        base += f"\n[!] CONFIG: {str(e)[:150]}"
     return base
 
 
@@ -835,10 +1392,8 @@ def load_state(path: Optional[Path] = None) -> Dict:
 def write_state(state: Dict, path: Optional[Path] = None) -> None:
     path = Path(path) if path else STATE_FILE
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
+    with open(path, "w", encoding="utf-8") as f:
         json.dump(state, f, indent=2)
-    os.replace(tmp, path)
 
 
 def _signal_key(s: Dict) -> str:
@@ -882,8 +1437,7 @@ def _pending_seen(prev: Dict) -> Dict[str, Dict]:
 def split_shown_signals(new_signals: List[Dict]) -> Tuple[List[Dict], int]:
     """(signals to show, count held back below the CAUTION composite bar)."""
     alert = _load_alert_composite()
-    shown = [s for s in new_signals if _composite_of(s) >= alert
-             and (not s.get("hero") or s.get("paper_trade_id"))]
+    shown = [s for s in new_signals if _composite_of(s) >= alert]
     return shown, len(new_signals) - len(shown)
 
 
@@ -934,14 +1488,6 @@ def compute_events(scan: Dict, prev: Dict) -> Dict:
             new_signals.append(s)
         seen_now.add(k)
 
-    if "goat_hero" in (scan.get("account") or {}):
-        # Order UUIDs rotate; the strategy key survives retries and restarts.
-        announced_keys = set(prev.get("hero_announced") or [])
-        new_signals = sorted(
-            (s for s in signals if s.get("paper_trade_id") and s.get("setup_key")
-             and s["setup_key"] not in announced_keys and _composite_of(s) >= _load_alert_composite()),
-            key=_composite_of, reverse=True)[:1] if prev.get("hero_last_scan") != scan.get("scan_time") else []
-
     # ── fills (pending -> active) ──────────────────────────────────────
     fills: Dict[str, Dict] = {}
     for f in scan.get("fills") or []:
@@ -952,7 +1498,7 @@ def compute_events(scan: Dict, prev: Dict) -> Dict:
         else:
             fid = f
             base = dict(pos_by_id.get(fid) or hist_by_id.get(fid) or {"id": fid})
-        if fid and fid not in prev_open and fid not in (ids_prev.get("closed_ids_seen") or []):
+        if fid and fid not in prev_open:
             fills[str(fid)] = base
     # Backstop from state: an order last seen PENDING that is now ACTIVE, or
     # already CLOSED (filled and stopped/targeted inside one replay window),
@@ -982,11 +1528,9 @@ def compute_events(scan: Dict, prev: Dict) -> Dict:
 
     # ── cancelled resting orders ───────────────────────────────────────
     cancel_info = {}
-    for c in (scan.get("cancelled_this_run") or scan.get("cancelled_orders") or []):
-        if isinstance(c, dict):
-            cid = c.get("position_id") or c.get("id")
-            if cid:
-                cancel_info[cid] = c
+    for c in (scan.get("cancelled_orders") or []):
+        if isinstance(c, dict) and c.get("id"):
+            cancel_info[c["id"]] = c
     cancelled = []
     for pid, info in prev_pend.items():
         if pid in pend_ids or pid in pos_by_id or pid in fills:
@@ -1005,13 +1549,175 @@ def compute_events(scan: Dict, prev: Dict) -> Dict:
         closed = [h for h in closed if h.get("id") in eligible_ids]
         cancelled = [h for h in cancelled if h.get("id") in eligible_ids]
 
+    partials = _partial_events(scan, ids_prev, pos_by_id, hist_by_id)
+    # A partial and the runner's close in the same run (or before a failed
+    # post was retried): the partial line must not tell the user to move the
+    # stop of a runner the CLOSED block reports as closed.
+    closed_ids = {str(h.get("id")) for h in closed if h.get("id")}
+    for e in partials:
+        pid = str(e.get("position_id") or e.get("id") or "")
+        if pid in closed_ids or (pid in hist_by_id and pid not in pos_by_id):
+            e["runner_closed"] = True
+            h = hist_by_id.get(pid) or next((c for c in closed if str(c.get("id")) == pid), {})
+            for k in ("close_price", "close_reason"):
+                if h.get(k) is not None:
+                    e[k] = h.get(k)
+    new_ids = {str(s.get("paper_trade_id")) for s in new_signals if s.get("paper_trade_id")}
+
     return {
         "new_signals": new_signals,
         "fills": list(fills.values()),
         "closed": closed,
         "cancelled": cancelled,
+        "partials": partials,
+        "mode_change": None if reset else _mode_change(scan, prev, positions, pending,
+                                                       new_ids),
         "reset": reset,
     }
+
+
+def _scan_mode(scan: Dict) -> Optional[str]:
+    """Management mode the scan was produced under (results['management']),
+    None for an older scan file that does not carry it."""
+    m = scan.get("management") if isinstance(scan, dict) else None
+    if not isinstance(m, dict) or not m:
+        return None
+    return _mgmt(mgmt=m).get("mode")
+
+
+def _mode_change(scan: Dict, prev: Dict, positions: List[Dict],
+                 pending: List[Dict], new_ids=None) -> Optional[Dict]:
+    """Notice data when the management mode differs from the one the last
+    SAVED Discord state was posted under, and orders or open positions exist
+    that were announced under the old text. A state from before this field
+    existed was written by the 'fixed' bot (2026-09-27) or earlier.
+
+    Only ids ANNOUNCED BEFORE this run count (order_ids_seen,
+    pending_orders_seen, open_position_ids_seen of the saved state), never an
+    order a NEW SIGNAL in this same post announces under the new text."""
+    cur = _scan_mode(scan)
+    if not prev or cur is None:
+        return None
+    old = prev.get("management_mode")
+    if old == cur:
+        return None
+    announced = set(str(x) for x in (prev.get("order_ids_seen") or []) if x)
+    announced |= set(str(x) for x in _pending_seen(prev))
+    announced |= set(str(x) for x in (prev.get("open_position_ids_seen") or []) if x)
+    announced -= set(new_ids or ())
+
+    def _old(p) -> bool:
+        return isinstance(p, dict) and str(p.get("id")) in announced
+
+    orders = [dict(p) for p in pending if _old(p)]
+    # Open positions still on their original bracket (a scale-out partial has
+    # already been reported with its own instructions).
+    orders += [dict(p) for p in positions
+               if _old(p) and not (p.get("partial_taken") and trade_mode(p) == cur)]
+    if not orders:
+        return None
+    return {"old": old or "earlier alerts", "new": cur, "orders": orders,
+            "settings": _mgmt(scan)}
+
+
+def _partial_key(e: Dict) -> str:
+    pid = str(e.get("position_id") or e.get("id") or "")
+    if e.get("event") == "partial_close":
+        return f"{pid}|partial"
+    st = _num(e.get("new_stop"))
+    return f"{pid}|stop|{st:.10g}" if st is not None else f"{pid}|stop|?"
+
+
+def _partial_events(scan: Dict, prev: Dict, pos_by_id: Dict, hist_by_id: Dict) -> List[Dict]:
+    """Scale-out partial closes and runner stop moves to report (2026-09-28).
+
+    Primary source: this run's results['partials_this_run']. Backstop from the
+    open positions vs the last SAVED state (partial_events_seen /
+    runner_stops_seen), so a partial or a lock is still reported when the run
+    that produced it failed to post. Each event carries '_key' for build_state."""
+    seen = set(prev.get("partial_events_seen") or [])
+    upgraded = "runner_stops_seen" not in prev    # first run after the scale-out deploy
+    runner_prev = prev.get("runner_stops_seen")
+    runner_prev = runner_prev if isinstance(runner_prev, dict) else {}
+    last_sent = parse_utc(prev.get("last_sent_at"))
+    out: List[Dict] = []
+    keys = set()
+
+    def _add(rec: Dict) -> None:
+        k = _partial_key(rec)
+        if k in seen or k in keys:
+            return
+        rec["_key"] = k
+        keys.add(k)
+        out.append(rec)
+
+    for e in scan.get("partials_this_run") or []:
+        if not isinstance(e, dict):
+            continue
+        pid = e.get("position_id") or e.get("id")
+        base = pos_by_id.get(pid) or hist_by_id.get(pid) or {}
+        rec = {k: base.get(k) for k in ("display_name", "entry_price", "stop_price",
+                                         "fill_price") if base.get(k) is not None}
+        rec.update({k: v for k, v in e.items() if v is not None})
+        _add(rec)
+
+    for pid, p in pos_by_id.items():
+        if not p.get("partial_taken"):
+            continue
+        booked = _scale_out_booked(p)
+        # Backstop partial only for a SCALE-OUT partial (a ladder-era T2
+        # partial is not a "+1R reached" event), and on the first run after
+        # the upgrade only when it happened after the last successful post.
+        ptime = parse_utc(p.get("partial_time"))
+        report = (booked and trade_mode(p) == "scale_out" and p.get("partial_time")
+                  and pid not in runner_prev and f"{pid}|partial" not in seen)
+        if report and upgraded and last_sent is not None and ptime is not None \
+                and ptime <= last_sent:
+            report = False
+        if report:
+            _add({"event": "partial_close", "position_id": pid, "symbol": p.get("symbol"),
+                  "display_name": p.get("display_name"), "direction": p.get("direction"),
+                  "entry_price": p.get("entry_price"), "stop_price": p.get("stop_price"),
+                  "fill_price": p.get("fill_price"),
+                  "price": p.get("partial_price"), "fraction": booked[0], "pnl": booked[1],
+                  "r_booked": booked[2], "new_stop": p.get("fill_price") or p.get("entry_price"),
+                  "at": p.get("partial_time")})
+        # Backstop stop moves: scale-out runners only (a ladder runner trails
+        # continuously and never posted its trail moves), and only whole-R
+        # lock levels (+1R, +2R, ...), the only moves scale_out makes.
+        if trade_mode(p) != "scale_out":
+            continue
+        prev_stop, cur = _num(runner_prev.get(pid)), _num(p.get("current_stop"))
+        if prev_stop is None or cur is None:
+            continue
+        tighter = cur > prev_stop if _is_long(p) else cur < prev_stop
+        lock_r = _r_of(p, cur)
+        whole = lock_r is not None and lock_r >= 1.0 - 0.02 and abs(lock_r - round(lock_r)) < 0.02
+        if tighter and whole:
+            _add({"event": "stop_moved", "position_id": pid, "symbol": p.get("symbol"),
+                  "display_name": p.get("display_name"), "direction": p.get("direction"),
+                  "entry_price": p.get("entry_price"), "stop_price": p.get("stop_price"),
+                  "price": cur, "new_stop": cur, "new_stop_r": _r_of(p, cur)})
+
+    # The live runner stop and price, so a late partial line never tells the
+    # user to loosen a stop that has moved on, and a stop already through the
+    # market is flagged.
+    for e in out:
+        p = pos_by_id.get(e.get("position_id") or e.get("id"))
+        if p:
+            if _num(p.get("current_stop")) is not None:
+                e["current_stop"] = p.get("current_stop")
+            if _num(p.get("current_price")) is not None:
+                e["current_price"] = p.get("current_price")
+    # Chronological, the partial before a stop move of the same bar, so the
+    # LAST instruction the user reads is the current (tightest) stop.
+    far = datetime.max.replace(tzinfo=timezone.utc)
+
+    def _order(e: Dict):
+        at = parse_utc(e.get("at")) or far
+        return (at, 0 if e.get("event") == "partial_close" else 1)
+    out.sort(key=_order)
+    return out
 
 
 def diff(scan: Dict, prev_state: Dict) -> Tuple[List[Dict], List[Dict]]:
@@ -1034,7 +1740,8 @@ def decide_post(scan: Dict, prev: Dict, events: Dict, now_utc: datetime,
     if events.get("reset"):
         return "reset"
     shown, _ = split_shown_signals(events.get("new_signals") or [])
-    if shown or events.get("fills") or events.get("closed") or events.get("cancelled"):
+    if (shown or events.get("fills") or events.get("closed") or events.get("cancelled")
+            or events.get("partials") or events.get("mode_change")):
         return "news"
     breached = bool(((scan.get("account") or {}).get("prop_firm") or {}).get("breached"))
     if breached and not prev.get("breached"):
@@ -1090,6 +1797,13 @@ def build_state(scan: Dict, prev: Dict, events: Dict, now_utc: datetime,
     order_ids += [s.get("paper_trade_id") for s in signals]
     closed_ids = list(prev.get("closed_ids_seen") or [])
     closed_ids += [h.get("id") for h in history if isinstance(h, dict)]
+    # Scale-out (2026-09-28): partial/stop-move events already reported, and the
+    # runner stop of every partialled open position (backstop in compute_events).
+    partial_keys = [] if events.get("reset") else list(prev.get("partial_events_seen") or [])
+    partial_keys += [e.get("_key") or _partial_key(e) for e in (events.get("partials") or [])]
+    runner_stops = {p["id"]: p.get("current_stop") for p in positions
+                    if isinstance(p, dict) and p.get("id") and p.get("partial_taken")
+                    and trade_mode(p) == "scale_out"}
 
     last_status_date = prev.get("last_status_date")
     if posted and now_utc >= _daily_due_at(now_utc):
@@ -1098,7 +1812,6 @@ def build_state(scan: Dict, prev: Dict, events: Dict, now_utc: datetime,
         last_status_date = today.isoformat()
 
     return {
-        **{k: prev[k] for k in ("hero_announced", "hero_last_scan", "hero_announced_orders") if k in prev},
         "state_version": STATE_VERSION,
         "challenge_started_at": _challenge_start(scan),
         "breached": bool(((scan.get("account") or {}).get("prop_firm") or {}).get("breached")),
@@ -1107,6 +1820,13 @@ def build_state(scan: Dict, prev: Dict, events: Dict, now_utc: datetime,
         "pending_orders_seen": {p["id"]: _compact_order(p) for p in pending if p.get("id")},
         "open_position_ids_seen": [p.get("id") for p in positions if p.get("id")],
         "closed_ids_seen": _dedupe_tail(closed_ids, ID_MEMORY_MAX),
+        "partial_events_seen": _dedupe_tail(partial_keys, ID_MEMORY_MAX),
+        "runner_stops_seen": runner_stops,
+        # The management mode this state was posted under (one-time notice in
+        # compute_events when it changes). Kept from prev when the scan does
+        # not say, and only advanced by a post that actually went out.
+        "management_mode": ((_scan_mode(scan) or prev.get("management_mode")) if posted
+                            else prev.get("management_mode")),
         "last_status_date": last_status_date,
         "last_sent_at": now_utc.isoformat() if posted else prev.get("last_sent_at"),
     }
@@ -1195,29 +1915,29 @@ def build_status_messages(scan: Dict, closed_trades: List[Dict],
                           fills: Optional[List[Dict]] = None,
                           cancelled: Optional[List[Dict]] = None,
                           title: str = "STATUS",
-                          now_utc: Optional[datetime] = None) -> List[str]:
+                          now_utc: Optional[datetime] = None,
+                          partials: Optional[List[Dict]] = None,
+                          mode_change: Optional[Dict] = None) -> List[str]:
     """Portfolio status: header + what changed (FILLED / CLOSED / CANCELLED)
     + account + stats + OPEN + PENDING + TRACK RECORD, as 1..3 messages.
 
     The change blocks come right after the header: they are the reason this
     message exists, so they must never be the part cut for length."""
     blocks: List[str] = [header_block(scan.get("scan_time"), title)]
-    blocks.append(fills_block(fills or []))
+    blocks.append(mode_change_block(mode_change))
+    blocks.append(fills_block(fills or [], _mgmt(scan)))
+    blocks.append(partials_block(partials or []))
     blocks.append(closed_block(closed_trades or []))
     blocks.append(cancelled_block(cancelled or []))
     blocks.append(account_block(scan.get("account") or {}, now_utc))
-    if "goat_hero" in (scan.get("account") or {}):
-        blocks.append(f"Paper tracking: {len(scan.get('pending_orders') or [])} pending, "
-                      f"{len(scan.get('positions') or [])} open. Outcomes use chart prices.")
-        return _paginate(blocks)
     blocks.append(stats_block(
         scan.get("account") or {},
         scan.get("positions") or [],
         scan.get("trade_history") or [],
     ))
-    blocks.append(open_positions_block(scan.get("positions") or []))
-    blocks.append(pending_orders_block(scan.get("pending_orders") or []))
-    blocks.append(track_record_block(scan.get("trade_history") or []))
+    blocks.append(open_positions_block(scan.get("positions") or [], _mgmt(scan)))
+    blocks.append(pending_orders_block(scan.get("pending_orders") or [], _mgmt(scan)))
+    blocks.append(track_record_block(scan.get("trade_history") or [], _mgmt(scan)))
     blocks.append(below_bar_block(scan))
     blocks.append(footer_block(scan))
     return _paginate(blocks)
@@ -1238,7 +1958,8 @@ def build_signals_messages(scan: Dict, new_signals: List[Dict]) -> List[Dict]:
     ohlcv_cache = scan.get("ohlcv_cache", {}) or {}
     total = len(new_signals)
     for i, s in enumerate(new_signals, 1):
-        block = _format_signal_block(s, take_bar)
+        m = _mgmt(scan, s)
+        block = _format_signal_block(s, take_bar, m)
         body = (f"AZALYST PROPFIRM SCANNER  —  NEW SIGNAL {i}/{total}\n{ts_line}"
                 + SECTION_SEP + header + "\n\n" + block).strip()
         # A single pathological block must never exceed Discord's limit, or the
@@ -1251,7 +1972,8 @@ def build_signals_messages(scan: Dict, new_signals: List[Dict]) -> List[Dict]:
         img_path = None
         if draw_chart is not None:
             try:
-                img_path = draw_chart.generate_chart(s, ohlcv_cache, asof=scan.get("scan_time"))
+                img_path = draw_chart.generate_chart(s, ohlcv_cache, asof=scan.get("scan_time"),
+                                                     management=m)
             except Exception as exc:   # generate_chart should not raise; belt and braces
                 print(f"[discord] chart failed for {s.get('symbol')}: {exc}", file=sys.stderr)
                 img_path = None
@@ -1292,7 +2014,11 @@ def build_result_images(scan: Dict, closed_trades: List[Dict],
         rec = dict(hist.get(t.get("id") or t.get("position_id")) or {})
         rec.update({k: v for k, v in t.items() if v is not None})
         try:
-            path = draw_chart.generate_trade_result_chart(rec, cache, timeframe=scan.get("ltf"))
+            # Drawn in the mode the TRADE ran under, not today's config.
+            mg = (trade_management(rec, _mgmt(scan)) if trade_management is not None
+                  else _mgmt(scan))
+            path = draw_chart.generate_trade_result_chart(rec, cache, timeframe=scan.get("ltf"),
+                                                          management=mg)
         except Exception as exc:   # should not raise; belt and braces
             print(f"[discord] result chart failed for {rec.get('symbol')}: {exc}",
                   file=sys.stderr)
@@ -1326,10 +2052,10 @@ def build_message(scan: Dict, new_signals: List[Dict], closed_trades: List[Dict]
         scan.get("trade_history") or [],
     ))
     blocks.append(closed_block(closed_trades or []))
-    blocks.append(open_positions_block(scan.get("positions") or []))
-    blocks.append(pending_orders_block(scan.get("pending_orders") or []))
-    blocks.append(track_record_block(scan.get("trade_history") or []))
-    blocks.append(new_signals_block(new_signals))
+    blocks.append(open_positions_block(scan.get("positions") or [], _mgmt(scan)))
+    blocks.append(pending_orders_block(scan.get("pending_orders") or [], _mgmt(scan)))
+    blocks.append(track_record_block(scan.get("trade_history") or [], _mgmt(scan)))
+    blocks.append(new_signals_block(new_signals, _mgmt(scan)))
     blocks.append(below_bar_block(scan))
     blocks.append(footer_block(scan))
     return _assemble(blocks)
@@ -1358,8 +2084,9 @@ def post_to_discord(webhook_url: str, content: str,
     payload: Dict = {
         "content": content,
         "username": "Azalyst Propfirm",
-        "allowed_mentions": {"parse": [], "users": [str(user_id)] if user_id else []},
     }
+    if user_id:
+        payload["allowed_mentions"] = {"users": [str(user_id)]}
 
     for i in range(1, attempts + 1):
         try:
@@ -1445,7 +2172,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     breached = bool(((scan.get("account") or {}).get("prop_firm") or {}).get("breached"))
 
     if reason is None:
-        print(f"[discord] Nothing new (no signal / fill / close / cancellation) and the "
+        print(f"[discord] Nothing new (no signal / fill / partial / close / cancellation) and the "
               f"daily status is not due ({now_utc.strftime('%Y-%m-%d %H:%M UTC')}); skipping.")
         if not args.dry_run and args.webhook_url:
             # Keep the setup memory fresh even on quiet runs (content is date
@@ -1453,21 +2180,10 @@ def main(argv: Optional[List[str]] = None) -> int:
             write_state(build_state(scan, prev_state, events, now_utc, posted=False), state_file)
         return 0
 
-    hero_scan = "goat_hero" in (scan.get("account") or {})
-    changes = [
-        fills_block(events["fills"]),
-        closed_block(events["closed"]),
-        cancelled_block(events["cancelled"]).replace("   (cancel these at the broker too)", "") if hero_scan else cancelled_block(events["cancelled"]),
-    ]
-    if breached and not prev_state.get("breached"):
-        changes.append("ACCOUNT BREACHED")
-    change_msgs = (_paginate([header_block(scan.get("scan_time"), "PAPER TRADE UPDATE" if "goat_hero" in (scan.get("account") or {}) else "TRADE UPDATE"), *changes])
-                   if any(changes) else [])
-    daily_due = (now_utc >= _daily_due_at(now_utc)
-                 and prev_state.get("last_status_date") != now_utc.date().isoformat())
-    status_msgs = (build_status_messages(scan, [], title=_TITLES.get("daily" if daily_due else reason, "STATUS"),
-                                         now_utc=now_utc)
-                   if daily_due or reason in {"first", "reset", "always"} else [])
+    status_msgs = build_status_messages(
+        scan, events["closed"], fills=events["fills"], cancelled=events["cancelled"],
+        title=_TITLES.get(reason, "STATUS"), now_utc=now_utc,
+        partials=events.get("partials"), mode_change=events.get("mode_change"))
     signals_msgs = build_signals_messages(scan, new_signals) if new_signals else []
 
     if args.dry_run:
@@ -1480,9 +2196,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"[discord] dry-run: would post (reason={reason}) at "
               f"{now_utc.strftime('%Y-%m-%d %H:%M UTC')}: {len(status_msgs)} status + "
               f"{len(signals_msgs)} signal message(s); fills={len(events['fills'])} "
-              f"closed={len(events['closed'])} cancelled={len(events['cancelled'])}")
-        for m in change_msgs:
-            print(m)
+              f"closed={len(events['closed'])} cancelled={len(events['cancelled'])} "
+              f"partials={len(events.get('partials') or [])}")
         for i, m in enumerate(status_msgs, 1):
             print(f"\n--- STATUS MESSAGE {i}/{len(status_msgs)} ---\n")
             print(m)
@@ -1491,7 +2206,6 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(m["content"])
             if m.get("image_path"):
                 print(f"[Chart Image attached: {m['image_path']}]")
-        _cleanup_images(signals_msgs)
         return 0
 
     if not args.webhook_url:
@@ -1501,9 +2215,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0  # not an error -- some users may opt out of Discord
 
     try:
-        for i, message in enumerate(change_msgs):
-            if not post_to_discord(args.webhook_url, message, user_id=args.user_id if i == 0 else None):
-                return 1
+        # Portfolio status first (silent -- no @ping), 1..3 messages. It ALWAYS
+        # includes the open-positions table so the user sees running-trade state
+        # even when there are many new signals queued below.
         for i, m in enumerate(status_msgs):
             if not post_to_discord(args.webhook_url, m, user_id=None):
                 print(f"[discord] Status message {i + 1}/{len(status_msgs)} failed.",
@@ -1513,26 +2227,10 @@ def main(argv: Optional[List[str]] = None) -> int:
 
         # New signals: one message each (with its chart), @ping on the FIRST
         # only so a busy scan pings once, not once per signal.
-        pinged = bool(change_msgs)
         for i, m in enumerate(signals_msgs):
-            signal = new_signals[i]
-            hero = signal.get("hero")
-            if hero:
-                if not m.get("image_path"):
-                    print("[discord] HERO setup withheld: no chart.", file=sys.stderr)
-                    return 1
-                # Reserve BEFORE the request. An ambiguous network timeout must not ping twice.
-                prev_state["hero_announced"] = sorted(set(prev_state.get("hero_announced", [])) | {signal["setup_key"]})
-                prev_state["hero_announced_orders"] = _dedupe_tail(
-                    list(prev_state.get("hero_announced_orders", [])) + [signal["paper_trade_id"]], ID_MEMORY_MAX)
-                prev_state["hero_last_scan"] = scan.get("scan_time")
-                write_state(prev_state, state_file)
-            actionable = (bool(signal.get("paper_trade_id", True))
-                          and _composite_of(signal) >= _load_min_composite())
-            ping_user_id = args.user_id if actionable and m.get("image_path") and not pinged else None
-            pinged = pinged or bool(ping_user_id)
+            ping_user_id = args.user_id if i == 0 else None
             if not post_to_discord(args.webhook_url, m["content"], user_id=ping_user_id,
-                                   image_path=m.get("image_path"), **({"attempts": 1} if hero else {})):
+                                   image_path=m.get("image_path")):
                 print(f"[discord] Signals message {i + 1}/{len(signals_msgs)} failed.",
                       file=sys.stderr)
                 return 1
@@ -1542,8 +2240,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         _cleanup_images(signals_msgs)
 
     write_state(build_state(scan, prev_state, events, now_utc, posted=True), state_file)
-    sent_chars = sum(len(m) for m in change_msgs + status_msgs) + sum(len(m["content"]) for m in signals_msgs)
-    print(f"[discord] Sent {len(change_msgs) + len(status_msgs) + len(signals_msgs)} msg(s), {sent_chars} chars total. "
+    sent_chars = sum(len(m) for m in status_msgs) + sum(len(m["content"]) for m in signals_msgs)
+    print(f"[discord] Sent {len(status_msgs) + len(signals_msgs)} msg(s), {sent_chars} chars total. "
           f"reason={reason} new_signals={len(new_signals)} fills={len(events['fills'])} "
           f"closed={len(events['closed'])} cancelled={len(events['cancelled'])} "
           f"breached={breached}")
