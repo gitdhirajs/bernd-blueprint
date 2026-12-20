@@ -15,7 +15,7 @@
   entry: null
   stop: null
   target: null
-  source_quote: wait for another tip we have here the weekly
+  source_quote: null
   _origin: phase35
 
 # TC-02: Swiss Franc short (expressed as 6S=F) -- Ch154, 2024-03-02
@@ -30,7 +30,7 @@
   entry: null
   stop: null
   target: null
-  source_quote: we are overvalued retailers are bearish that would be the short ladies and gentleman
+  source_quote: null
   _origin: phase35
 
 # TC-03: Nasdaq long -- Ch157, 2024-01-06
@@ -45,7 +45,7 @@
   entry: null
   stop: null
   target: null
-  source_quote: Nasdaq and Apple it is for next week
+  source_quote: null
   _origin: phase35
 
 # TC-04: Apple long -- Ch157, 2024-01-06
@@ -60,7 +60,7 @@
   entry: null
   stop: null
   target: null
-  source_quote: Bernd explicitly places this trade in prop trading accounts
+  source_quote: null
   _origin: phase35
 
 # TC-05: Corn long -- Ch159, 2024-02-10
@@ -75,7 +75,7 @@
   entry: null
   stop: null
   target: null
-  source_quote: CUT bullish, very bullish, and seasonality neutral... valuation bullish, well undervalued
+  source_quote: null
   _origin: phase35
 
 # TC-06: Corn long -- Ch165, 2024-01-20
@@ -90,7 +90,7 @@
   entry: null
   stop: null
   target: null
-  source_quote: corn new trade idea I think it is also just killer amazing
+  source_quote: null
   _origin: phase35
 
 # TC-07: Soybeans long -- Ch165, 2024-01-20
@@ -105,7 +105,7 @@
   entry: null
   stop: null
   target: null
-  source_quote: stars aligned, really hope we get into a good level
+  source_quote: null
   _origin: phase35
 
 # TC-08: Palladium long -- Ch165, 2024-01-20
@@ -120,7 +120,7 @@
   entry: null
   stop: null
   target: null
-  source_quote: palladium has been triggered and you have that trade idea on the news feed as well
+  source_quote: null
   _origin: phase35
 
 # TC-09: Corn long -- Ch166, 2024-02-25
@@ -135,7 +135,7 @@
   entry: null
   stop: null
   target: null
-  source_quote: corn has the same fundamental set up ladies and gentlemen
+  source_quote: null
   _origin: phase35
 
 # TC-10: Soybeans long -- Ch166, 2024-02-25
@@ -150,7 +150,7 @@
   entry: null
   stop: null
   target: null
-  source_quote: soybeans corn both are now fundamentally in technical history
+  source_quote: null
   _origin: phase35
 
 # TC-11: Palladium long -- Ch162, 2024-01-13
@@ -165,7 +165,7 @@
   entry: null
   stop: null
   target: null
-  source_quote: commercials are getting more bullish we are still undervalued seasonalities up for quite a long time
+  source_quote: null
   _origin: phase35
 
 # TC-12: Apple long -- Ch160, 2024-03-10
@@ -180,7 +180,7 @@
   entry: null
   stop: null
   target: null
-  source_quote: apple is undervalued
+  source_quote: null
   _origin: phase35
 
 # TC-13: Dow Jones short -- Ch163, 2024-02-17
@@ -196,7 +196,7 @@
   entry: null
   stop: null
   target: null
-  source_quote: we are coming from over valuation... that is already great on the Dow
+  source_quote: null
   _origin: phase35
 
 # TC-14: Russell 2000 short (low confidence -- watching) -- Ch156, 2024-03-03
@@ -211,7 +211,7 @@
   entry: null
   stop: null
   target: null
-  source_quote: it is again on the Russell the weekly zones level on top of level it is nice
+  source_quote: null
   _origin: phase35
 
 # TC-15: Crude oil short -- Ch158, 2024-03-09
@@ -226,5 +226,5 @@
   entry: null
   stop: null
   target: null
-  source_quote: we are overvalued retailers are bullish then we can short this as well crude oil
+  source_quote: null
   _origin: phase35

@@ -4,26 +4,7 @@
 //@version=5
 indicator("Seasonality Index - v4", shorttitle="Seasonality Index - v4", overlay=true, max_lines_count=500, precision=0)
 
-// Settings dialog read off OTC 2025 Course > Module 3 > Lesson 4 (Seasonality),
-// frame_000384 (Sugar SB1! daily) -- confirmed again at frame_000538 after the
-// Average Years is changed 5 -> 10 ("Let me just change ten now", @8:57).
-//
-//   Average Years ................................ 5   (demoed at 5, then 10)
-//   Project # Bars into Future ................... 45
-//   Align First Future Bar with Close ............ off
-//   Start Future Projection 1 Year Before End .... off
-//   Show Debug Info .............................. off
-//
-// Title renders as:  Seasonality Index - v4  5  45
-//
-// FIDELITY WARNING: this is a RECONSTRUCTION, not a port. The v4 source is not
-// visible in the frames -- only its inputs are. The seasonal maths below is
-// Seasonality_OTC.txt's (average bar-to-bar delta per trading-day-of-year bin,
-// de-trended, scaled to the visible price range). The two behavioural flags are
-// implemented to the plain reading of their labels. Expect the SHAPE to match and
-// the exact path to differ. Seasonality_OTC.txt's extra inputs (trading-day mode,
-// smoothing, offset, colour, width) are absent from the v4 dialog, so they are
-// pinned here at their defaults.
+// Approximate seasonal projection adapted from Seasonality_OTC.txt. The default is a five-year window and 45 projected bars.
 
 int  _avgYears    = input.int(5,  "Average Years",              minval=1, maxval=30,  group="Seasonality")
 int  _future      = input.int(45, "Project # Bars into Future", minval=0, maxval=252, group="Seasonality")

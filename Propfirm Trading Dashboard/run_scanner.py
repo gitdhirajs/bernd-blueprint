@@ -207,22 +207,6 @@ STRATEGY_TIMEFRAMES = {
 VALUATION_REFS = {
     "forex":            ["DX-Y.NYB", "ZB=F", "GC=F"],
     "equity_indices":   ["DX-Y.NYB", "ZB=F", "GC=F"],   # Phase 21: ZN removed, GC added per default
-    # 2026-08 FTW vision audit -- corrected ["ZB=F","GC=F"] -> ["ZB=F"] (BONDS ONLY).
-    # The prior value kept Gold, but Gold is OFF in every stock sighting we have.
-    # Two independent corpora agree:
-    #   * OTC Mod 3 / Lesson 3 (Valuation): full settings dialog (frame_000808)
-    #     shows ref1=CBOT_DL:ZB1! ref2=COMEX_DL:GC1! ref3=TVC:DXY; on the AAPL
-    #     chart he unchecks Dollar and the plot is left showing ONLY the
-    #     bonds-coloured line -- Gold and Dollar both off for individual stocks.
-    #   * Weekly Outlook CW05 (2023-01): MSFT Format Study dialog, ref2 "@GC"=False
-    #     AND ShowReferenceSymbol3=False -> bonds only. Same chapter shows the
-    #     ref flags consistent across 9 stock symbols.
-    #   * CW04 (2024-01), CW41 (2023-10), CW43 (2023-10, Equity Indices & Stocks
-    #     Edition): ref2 @GC=False on every stock chart read; futures/index in the
-    #     same chapters show all three True.
-    # NOTE this leaves equities with a SINGLE valuation line, so get_bias() decides
-    # stock bias from that one line rather than by majority vote. That is faithful
-    # to how he reads it -- for stocks he only consults the bonds line.
     "equities":         ["ZB=F"],
     "commodities":      ["DX-Y.NYB", "GC=F", "ZB=F"],
     "soft_commodities": ["DX-Y.NYB", "GC=F", "ZB=F"],
@@ -812,10 +796,6 @@ def scan_symbol(
         if not ref_df.empty:
             val_refs[ref_sym] = ref_df
 
-    # 3b. Phase 15: For equity indices, also fetch constituent stock prices.
-    # These are passed to the rules engine which computes per-stock Valuation
-    # instead of reading the index directly (Bernd: "if AAPL + MSFT are
-    # undervalued, you can buy NQ / ES"). The refs (DXY/ZN/ZB) are shared.
     constituent_dfs: Dict = {}
     if ac == 'equity_indices' and sym in EQUITY_INDEX_CONSTITUENT_STOCKS:
         for stock in EQUITY_INDEX_CONSTITUENT_STOCKS[sym]:
@@ -872,8 +852,6 @@ def scan_symbol(
         engine, ac, ohlcv[htf], cot_df, val_refs, seasonal_df,
         symbol=sym, htf=htf,          # C-50: symbol-level routing must reach the charts
     )
-    # Campus course chart context. Use only completed daily bars and exact
-    # reference tickers. The weekly trade engine still gets its own inputs.
     from BP_campus import metal_review, completed, weekly_display
     ind = out["indicators"]
     if ind["campus_cot"]:
@@ -1122,15 +1100,6 @@ def scan_all_markets(
     scan_end = datetime.now(timezone.utc)
     elapsed = (scan_end - scan_start).total_seconds()
 
-    # ----------------------------------------------------------------
-    # Phase 27 — Constituent routing for equity indices.
-    # When an index (NQ=F / ES=F / YM=F / RTY=F) has no direct signal
-    # (no demand zone at current price, typically at ATH), surface any
-    # long signals on its primary constituent stocks as alternative
-    # trade candidates that implement the same directional thesis.
-    # Bernd HAI 1:57:07 — "if apple rallies the market rallies — take
-    # the constituent stock trade instead of the index itself."
-    # ----------------------------------------------------------------
     _INDEX_CONSTITUENTS: Dict = {
         'NQ=F':  ['AAPL', 'MSFT', 'NVDA', 'AMZN', 'META', 'GOOGL', 'NFLX', 'TSLA'],
         'ES=F':  ['AAPL', 'MSFT', 'NVDA', 'AMZN', 'META', 'GOOGL'],
@@ -1727,14 +1696,6 @@ def main():
         config["active_strategy"] = strat_arg
         logger.info(f"CLI override: active_strategy = {strat_arg}")
 
-    # ---- --all-strategies is NOT a multi-strategy loop ---------------------
-    # Verified 2026-09-14: this flag only logs a warning. The lecture reference
-    # (node 18) and the scan.yml comments said it scans weekly AND daily; it does not.
-    # The live workflow passes --all-strategies, but this scanner scans a SINGLE
-    # timeframe per run (config active_strategy). Warn loudly so the operator is
-    # never misled into believing weekly AND daily both ran when only one did.
-    # (Turning this into a real weekly+daily loop with separate state files is a
-    # deliberate, opt-in change — pending the strategy-profitability decision.)
     if "--all-strategies" in sys.argv:
         _as = config.get("active_strategy", "weekly")
         logger.warning(

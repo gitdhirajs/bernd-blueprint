@@ -4,15 +4,9 @@ This is the measurement work that produced the flags and defect fixes in
 `Propfirm Trading Dashboard/`. It is evidence, not runtime code: nothing here is imported
 by the scanner.
 
-## Read in this order
+## Historical checks
 
-| file | what it is |
-|---|---|
-| `RUN.md` | **the commands to run, and what they will and will not do**. Start here. |
-| `HOLDOUT_RESULTS.md` | out-of-sample results, 2024-04-01 → 2026-08-25 |
-| `audit/CODE_FINDINGS.md` | the technical record, C-01 … C-127. Every claim with its sample size. |
-| `PASTE_THIS_TO_CLAUDE.md` | handoff prompt for continuing the work |
-| `SESSION_2026-08-*.md` | per-session narrative |
+See [holdout results](HOLDOUT_RESULTS.md) for the April 2024 to August 2026 evaluation and [research commands](RUN.md) for the older experiments. The current deployment instructions are in the [scanner guide](../Propfirm%20Trading%20Dashboard/README.md).
 
 ## The state of the system, in one paragraph
 
@@ -41,10 +35,7 @@ only as real as its worst test.
 
 ## gemini/
 
-Vision tooling that read 10,700+ course and session frames to extract what the trader
-actually drew and stated. `keys.local.json` is **not** in this repository and must never
-be — the tools read it from disk at runtime, or from the `GEMINI_API_KEYS` environment
-variable.
+These optional tools compare chart annotations with the test cases. Keep API keys outside version control. The tools can read local credentials or the `GEMINI_API_KEYS` environment variable.
 
 Two hard-won rules live in these files:
 

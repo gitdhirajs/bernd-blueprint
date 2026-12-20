@@ -282,21 +282,15 @@ def fetch_constituent_dfs_at_date(
     import pandas as pd
 
     # C-98 (2026-08-27) EXPERIMENTAL, DEFAULT OFF -- BP_BASKET_INHERIT=1
-    #
     # The Phase 39 "BASKET UNDERVALUATION INHERITANCE" branch in
     # BP_rules_engine._bias_consensus fires when a mega-cap stock's `constituent`
     # bias is bullish. It has never been able to fire, because the PRODUCER of
     # that bias is gated to `asset_class == 'equity_indices'` while the CONSUMER
     # checks individual stock symbols. Producer indices, consumer stocks.
-    #
     # This gate is the first half of the break: for a basket-member stock,
     # `symbol not in EQUITY_INDEX_CONSTITUENT_STOCKS` is True (the dict is keyed
     # by NQ=F / ES=F / YM=F only), so constituent_dfs comes back {} and the
     # producer's `and constituent_dfs` test fails before it starts.
-    #
-    # With the flag, a basket member gets AAPL + MSFT fetched -- the same two
-    # tickers the index path uses, per Ch.157 verbatim: "the two most important
-    # stocks is Apple and is Microsoft."
     _BASKET = {'GOOG', 'GOOGL', 'META', 'NVDA', 'AMZN', 'NFLX', 'TSLA', 'AAPL', 'MSFT'}
     if symbol not in EQUITY_INDEX_CONSTITUENT_STOCKS:
         if os.environ.get('BP_BASKET_INHERIT') == '1' and symbol in _BASKET:
@@ -402,9 +396,7 @@ def compare_call(bernd: Dict, system: Optional[Dict]) -> Dict:
 #     at $limit=260 (~5 years). The goldtest replays 2023-2024 dates, so a 260-
 #     week window that starts ~2021 leaves the 26w index truncated near its
 #     start and the 156w extreme overlay truncated for essentially every 2023
-#     case. Verified against lecture frames: GC1! weekly 2021-11-08 commercial
-#     reads 1.26 on the truncated fetch vs 18.10 on full history -- and 18.10 is
-#     exactly what Bernd's chart shows (Lesson 2 frame_002139).
+#     case. For example, the 2021-11-08 weekly GC1! commercial reading changes from 1.26 to 18.10 with full history.
 #
 #  2. DataFetcher caches COT per instance. run_case() used to build a fresh
 #     DataFetcher per case, so nothing was ever reused; with full history that
@@ -496,9 +488,6 @@ def run_case(case: Dict, config: Dict) -> Dict:
 
         val_refs = fetch_valuation_refs_at_date(fetcher, asset_class, symbol, htf, call_date)
 
-        # Phase 15: For equity indices, fetch constituent stock prices at date
-        # so the rules engine can compute per-stock Valuation instead of
-        # reading the index directly (Bernd: "if AAPL + MSFT undervalued → buy NQ").
         constituent_dfs = fetch_constituent_dfs_at_date(fetcher, symbol, htf, call_date)
 
         seasonal_df = fetcher.fetch_ohlcv(

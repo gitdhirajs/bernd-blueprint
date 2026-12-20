@@ -860,11 +860,6 @@ class PaperTrader:
                         self.zone_memory[pos.zone_id] = True
                 continue
 
-            # BP_TYPE_LADDERS=1 -- EXPERIMENTAL, DEFAULT OFF (2026-09-14).
-            # Counter-trend trades close 100% at T2 instead of the 50% partial + trail
-            # every trade gets today (CLAUDE.md: "Counter-trend: FULL CLOSE at T2 --
-            # hard ceiling"). Only this one exit changes; the lecture's full four
-            # ladders (trend BE 2R / first profit 4R, etc.) are not implemented.
             if (self.type_ladders and pos.trade_context == 'counter_trend'
                     and len(pos.targets) > 1 and not pos.partial_taken):
                 t2 = pos.targets[1]

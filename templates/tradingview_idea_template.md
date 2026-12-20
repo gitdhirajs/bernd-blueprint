@@ -127,7 +127,7 @@ UPDATE: [SYMBOL] [LONG/SHORT] — [T1 HIT / T2 HIT / STOPPED OUT]
 
 Running track record: [X]W - [X]L | Win rate: [X]% | Avg R: [X.X]
 
-[Lesson learned / confirmation of methodology]
+[What changed after reviewing the outcome]
 ```
 
 ---

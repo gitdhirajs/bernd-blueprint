@@ -58,17 +58,6 @@ class ZoneDetector:
         self.base_wick_pct = config.get('base_wick_max_pct', 0.50)
         self.profit_margin_min = config.get('profit_margin_min_ratio', 3.0)
 
-        # 2026-09-14 lecture reconciliation, EXPERIMENTAL, all DEFAULT OFF.
-        # Each switches one rule to the 28-lesson spec so it can be measured alone
-        # (RECONCILE_REPORT_2026-09-14.md). Read once here, not per candle.
-        #   BP_EXPLOSIVE_STRICT=1  explosive = body_pct > 0.70 (M2 L4); code uses >= 0.70
-        #   BP_BASE_MAX6=1         base may be 6 candles (M2 L6: 1-6, 4-6 acceptable);
-        #                          config base_max_candles is 5
-        #   BP_LEGIN_DECISIVE=1    leg-in = run of decisive same-direction candles ending
-        #                          at the last candle before the base, length >= 1 (M2 L4);
-        #                          code uses >= 70% same-direction over leg_in_min+1 candles
-        #   BP_DBR_LEGOUT_FIX=1    DBR accepts an explosive candle as the FIRST leg-out
-        #                          candle, like RBR/RBD/DBD already do
         _on = lambda k: os.environ.get(k) == '1'
         self._explosive_strict = _on('BP_EXPLOSIVE_STRICT')
         self._legin_decisive = _on('BP_LEGIN_DECISIVE')
@@ -452,14 +441,7 @@ class ZoneDetector:
         leg-out direction.
 
         Returns None when no qualifying explosive candle is found within the
-        window. The previous version returned `start`, which silently produced
-        invalid zones with indecisive leg-outs -- a Q1 violation per the
-        Blueprint methodology (CLAUDE.md rule 9).
-
-        Phase 6 (Ch 171): a gap in the direction of the leg-out qualifies as
-        an explosive component -- gaps are the strongest possible leg-out
-        signal because they prove institutional urgency exceeded available
-        liquidity. Bernd: "a gap, you can usually a gap".
+        window. A gap in the same direction also qualifies.
         """
         if start >= len(df):
             return None
@@ -475,28 +457,11 @@ class ZoneDetector:
         # because the same rule applied to the HTF Location zones moved the measured
         # Stage-1 bias (full510_shard0 case 1, NQ=F 2023-01-01: Location bullish ->
         # neutral, a correct long lost), and the bias path is not what failed live.
-        #
-        # The methodology defines a zone as "exactly three components in sequence
-        # [LEG-IN] -> [BASE] -> [LEG-OUT]" (methodology/01_zone_detection.md s2), and its
-        # reference scanner starts the leg-out at `base.end + 1` and breaks at the first
-        # candle that does not qualify (s5, scan_leg_out). Nothing there allows candles
-        # between the base and the departure. The only sanctioned non-explosive first
-        # leg-out candle is the lecture's alternative departure "decisive candle
-        # (abnormally bigger) followed by another decisive candle" (OTC M2 L6
-        # frame_000251, L2 frame_000403), and s2's "the green candle could be part of
-        # the leg out" (Ch 171/177). So: the explosive (or gap) candle must be the first
-        # candle after the base, or the second one when the first is a DECISIVE candle
-        # in the leg-out direction. Anything else -- in particular a decisive candle in
-        # the opposite direction -- ends the search with no zone. (An indecisive candle
-        # at base_end+1 can only occur when _find_base capped a longer run at base_max,
-        # i.e. the base was too long, which s2 also makes invalid.)
-        #
         # What the old search did: it skipped up to 20 non-qualifying candles, and the
         # caller computes the distal over base_end+1..leg_out_end, so a decline straight
         # THROUGH the base became part of the zone's own formation (widening the distal
         # to the bottom of the decline) instead of penetrating it. Such a zone was never
         # "tested" by the move that broke it, and was traded as fresh.
-        #
         # Interplay: _detect_dbr (without BP_DBR_LEGOUT_FIX) still rejects an explosive
         # FIRST candle, so under this rule a DBR needs exactly [decisive, explosive].
         if adjacent:
@@ -589,15 +554,6 @@ class ZoneDetector:
         else:
             base_dur_score = 0.0  # 6+ candles = fails Q2
 
-        # Q3: Freshness -- proper Blueprint gradient (OTC 2025 lesson 6):
-        #   never tested        = 10
-        #   wider area only     = 7   (outer wick reached before the body)
-        #   preferred (body)    = 3   (body edge reached, even on a wick)
-        #   consumed (2+)       = 0
-        # P1 HARD GATE (Phase 6, Ch 184): >25% penetration into zone range = INVALIDATED.
-        # Bernd: "the bottom zone is taking out because the zone was tested more than 25%".
-        # The penetration check fires before scoring -- if invalidated, freshness = 0
-        # regardless of retest counts.
         wider_hits, preferred_hits = self._count_retests_split(df, zone, zone_type)
         invalidated_25pct = self._is_zone_invalidated_25pct(
             df, zone, zone_type, proximal=proximal, distal=distal
@@ -644,10 +600,6 @@ class ZoneDetector:
             is_original = False
         is_flip = False
 
-        # Q5: Profit Margin -- per Hybrid AI lesson, this is a counter-trend
-        # / sideways gate. When trading WITH the trend the methodology says
-        # "it really doesn't matter" so we award full credit and let other
-        # qualifiers drive the score.
         if zone_type == 'demand':
             max_move = df.iloc[zone['leg_out_end']:]['high'].max()
             margin_distance = max_move - proximal
@@ -662,13 +614,6 @@ class ZoneDetector:
         # happen to be loaded -- measured 181 to 874 against a threshold of 5, which makes
         # the branch structure unreachable and scores the YOUNGEST zones worst (C-109).
         # Those are the zones nearest price, i.e. the tradeable ones.
-        #
-        # C-109 could not fix it because no bounded horizon was defined. The course
-        # material names one: the profit margin runs to the OPPOSING zone, not to the
-        # maximum of all subsequent price action. Measured here as the distance from the
-        # proximal to the nearest opposing-side extreme within a bounded window, in zone
-        # heights -- finite, independent of lookback, and it does not grow with age.
-        #
         # Kept as a separate field. `margin_ratio` above is untouched so the existing
         # score and every recorded result stay byte-identical while the flag is off.
         _q5_window = int(self.config.get('profit_margin_lookahead_bars', 60))
@@ -721,14 +666,6 @@ class ZoneDetector:
         else:
             arrival_score = 3.0
 
-        # C-108 diagnostics. Q1/Q5/Q6 all collapse to the constant 10.0 for most
-        # zones -- Q1 because its top branch repeats the detection gate verbatim
-        # (`body_pct >= 0.70` at line 352 is also the condition for a leg-out to
-        # exist at all), Q5/Q6 because trend-aligned zones are awarded full marks
-        # so the qualifier cannot gate them. The underlying MEASUREMENTS still
-        # differ between zones; only the scores are flat. Persist them so ranking
-        # experiments can use the measurement instead of the flattened score.
-        #
         # Read-only: nothing downstream consumes these, so emitting them cannot
         # change which zones qualify or how they are ordered.
         try:
@@ -837,9 +774,7 @@ class ZoneDetector:
         """P1 HARD GATE (Phase 6, Ch 184): zone is INVALIDATED when price has
         penetrated more than 25% into its range (proximal -> distal direction).
 
-        Bernd: "the bottom zone is taking out because the zone was tested more
-        than 25%". This is independent of retest counts -- a single deep
-        penetration kills the zone regardless of whether price wicked back out.
+        A single deep penetration invalidates the zone even if the price recovers.
 
         `proximal`/`distal` may be passed in directly (when called from
         _score_zone before the keys are written onto the zone dict). Falls
@@ -986,38 +921,26 @@ class ZoneDetector:
                  or float(z.get('proximal', 0)) != float(z.get('distal', 0)))
         ]
         # C-110: reachability as an ORDERING, not an exclusion.
-        #
         # `valid` holds every same-type zone in the loaded history, and the sort
         # below is on composite alone, which contains no term for where price is
         # now. Measured over 65 drawn setups (goldtest/zone_choice_separation.py),
         # rank-1 was a zone a median 904 bars old while the zone they actually
         # traded was 467 bars old, and rank-1 sat a median 6.29R from their entry
         # -- worse than a pseudo-random pick of the same pool.
-        #
         # Ranking reachable zones ahead of unreachable ones cut the median entry
         # error from 4.74R to 2.02R. The effect held at every band tried (2/5/10/20%)
         # and on both halves of the sample, so it comes from the filter, not the
         # width; 0.10 is the midpoint of that sweep and the most stable across halves.
-        #
-        # Deliberately an ordering and not a rejection: an unreachable zone still
-        # ranks, just below every reachable one, so this cannot empty the candidate
-        # list on a symbol where nothing is close. Default OFF pending the A/B.
-        # C-124, default OFF (BP_NEAREST_FRESH). "Find nearest Supply Zone (First fresh)"
-        # is how the course states step 1, and freshness is its single most-repeated
-        # criterion -- 81 of 273 extracted rules (30%), ahead of HTF coverage (17%).
-        #
         # Our implementation cannot express it. `freshness_score` is 0 on 91.6% of zones
         # on the trading path (C-108) because we score EVERY zone in the loaded history
         # and almost all of them have been retested, while he reads the current chart and
         # takes the first untested one. So the most important qualifier in the method is
         # a near-constant in the engine, and the composite that consumes it loses to a
         # pseudo-random ordering of its own pool (C-110).
-        #
         # This expresses it as a FILTER-THEN-SORT rather than a score: among zones price
         # has not already consumed, take the closest. C-110 measured "nearest to price"
         # alone at 2.64R median entry error against 4.74R for the composite, so the
         # empirical result and the stated method agree; the engine does neither.
-        #
         # Fresh zones are ordered ahead of stale ones and never exclude them, so this
         # cannot empty the candidate list.
         if _os.environ.get('BP_NEAREST_FRESH') == '1' and current_price:
@@ -1054,10 +977,7 @@ class ZoneDetector:
         current_price: float,
     ) -> List[Dict]:
         """Find opposing zones in the path between current price and the
-        target. Per OTC 2025 lesson 5: these "speed bumps" are pockets of
-        opposing institutional orders that can stall or reverse the trade
-        before it reaches the target zone. Bernd warns NOT to trade
-        through obvious speed bumps.
+        target. An opposing zone can stall or reverse the trade.
 
         Returns a list of opposing zones lying between current_price and
         target_zone.proximal, ordered nearest-to-furthest from current price.
@@ -1089,16 +1009,7 @@ class ZoneDetector:
     def has_big_brother_coverage(
         self, ltf_zone: Dict, htf_zones: List[Dict],
     ) -> Tuple[bool, Optional[Dict]]:
-        """Per OTC 2025 Lesson 3: an LTF zone is "high quality" only when an
-        HTF zone of the same direction CONTAINS it (LTF.range ⊂ HTF.range).
-
-        Phase 6 CLARIFICATION (Ch 182): this is a CONTAINMENT check on a
-        single trade. Bernd, asked about stacking weekly+daily coverage:
-        "That's not how it works... you have to pick" -- you pick ONE primary
-        HTF for the trade, then refine downward. BB/SB is NOT multi-TF
-        additive coverage where every TF aligned bumps the score. It is
-        binary per trade: LTF either fits inside an HTF zone of the same
-        direction, or it does not.
+        """Check whether one higher-timeframe zone contains the lower-timeframe zone in the same direction.
 
         Returns (covered, htf_zone | None).
         """

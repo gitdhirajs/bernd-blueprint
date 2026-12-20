@@ -96,9 +96,24 @@ _archive_*.zip
 **/swing_touches/
 **/reports/
 
-.hook
-.secrets*
-.env*
-**/*_funding_swing*.json
-**/swing_touches/
-**/reports/
+# Keep local reference material and deployment backups outside the source tree.
+*.mp4
+*.mkv
+*.mov
+*.webm
+*.m4a
+*.mp3
+*.pdf
+*.srt
+*.vtt
+*.epub
+*.dpapi
+*.tar.gz
+*.zip
+**/inputframes/
+**/_corpus/
+**/frame_*.jpg
+**/frame_*.png
+/indicator/_anchors/
+/indicator/verification/
+/docs/LECTURE_SCOPE.md

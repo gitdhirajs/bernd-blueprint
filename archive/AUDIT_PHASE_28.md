@@ -2,7 +2,7 @@
 
 Date: 2026-05-24
 Auditor: Phase 28 multi-agent sweep (5 parallel domain audits)
-Scope: All rules in `methodology/*.md` plus `Propfirm Trading Dashboard/BP_*.py` plus CLAUDE.md against 186 chapter docs in `D:\Trading\Output\Trading Doc\` (the canonical Bernd Skorupinski source corpus).
+Scope covers the historical scanner and its rule checks.
 
 This is a READ-ONLY audit. No methodology files or code were modified. All findings below need user review before action.
 

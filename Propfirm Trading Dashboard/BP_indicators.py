@@ -23,12 +23,7 @@ class COTIndex:
     with bounds 0/100 by default. Bounds -20/120 give the older V2 form
     (140 * ... - 20), which fires 80/20 "extremes" at 71.4% / 28.6% of the range.
 
-    Evidence for 0-100: the OTC 2025 COT lesson's own Gold legend
-    (M3 L2 frame_001728, "COT Pos. Indices 26 156") reads 20.66 / 80.28, and
-    the CFTC report of 2025-01-28 gives exactly 20.66 (commercials) and 80.28
-    (non-commercials) on 0-100; V2 gives 8.92 / 92.39. The dialog's
-    "Upper Bound Level 120" is where the multi-year-extreme line is drawn, not
-    a stretch of the scale (frame_001829, frame_002329).
+    The default scale is 0 to 100. Check the bounds when comparing chart output.
     Thresholds: upper=80, lower=20.
 
     156-week "extreme" overlay uses the same formula over a longer window.
@@ -39,15 +34,6 @@ class COTIndex:
     # it captures multi-year regime extremes, not just yearly ones.
     EXTREME_LOOKBACK_WEEKS = 156
 
-    # 2026-08 FTW audit C-57 — INDEX SCALE IS AN INPUT, NOT A CONSTANT.
-    # The real indicator ("COT Index by OTC", legend "COT Pos. Indices") exposes
-    # "Upper Bound Level" in its settings dialog, i.e. it maps the normalised 0..1
-    # position onto [lower_bound, upper_bound]. Our two Pine files were just two
-    # presets of that one script:
-    #     bounds 0/100    == COTIndex_OTC.txt   (the 2025 OTC course pack)
-    #     bounds -20/120  == COT V2 120-20.txt
-    # DEFAULT IS NOW 0/100 because that is what the 2025 TradingView course shows —
-    # see the class docstring note and CODE_FINDINGS C-57 for the proof chain.
     DEFAULT_LOWER_BOUND = 0.0
     DEFAULT_UPPER_BOUND = 100.0
 
@@ -87,7 +73,7 @@ class COTIndex:
         Calculate the COT Index for all three trader categories.
 
         Scale is configurable (C-57): normalised position mapped onto
-        [lower_bound, upper_bound]. DEFAULT 0..100 = the 2025 OTC TradingView course.
+        [lower_bound, upper_bound]. The default range is 0 to 100.
 
         Args:
             cot_df: DataFrame with columns: comm_long, comm_short, noncomm_long,
@@ -115,25 +101,6 @@ class COTIndex:
         sspec_min = df['sspec_net'].rolling(window=window, min_periods=1).min()
         sspec_max = df['sspec_net'].rolling(window=window, min_periods=1).max()
 
-        # C-57: scale is configurable; DEFAULT 0..100 (the 2025 TradingView course).
-        # Proof chain that 0-100 is what he actually reads:
-        #   1. TradingView's COT feed IS the CFTC legacy futures-only series — 8 of 8
-        #      raw net-position values read off HIS chart match CFTC to 0.01K, at a
-        #      constant -6d bar/report offset (replay/cot_alignment_check.py).
-        #   2. So the data source is not a variable; Python-from-CFTC == Pine-on-his-chart.
-        #   3. On that data his displayed index value 34.43 (gold commercials, bar
-        #      Mon 07 Aug 2023 = report Tue 01 Aug 2023) is reproduced EXACTLY by the
-        #      0-100 form. The old 140x-20 form gives 28.21 there, and reproduces no
-        #      observed lecture value anywhere in 40 years of data.
-        # Why it matters: both forms are the same normalised position, so keeping the
-        # 80/20 thresholds while changing the scale changes WHEN a reading is extreme —
-        #      0-100  : upper at 80.0% of range, lower at 20.0%
-        #      140x-20: upper at 71.4%,          lower at 28.6%
-        # Measured (replay/cot_scale_impact.py, 6 markets x 3 groups, ~1900 weeks each):
-        # the old form made **26.9% MORE extreme calls** and disagreed on the extreme
-        # classification in 13.9% of all weeks. The new default makes the system exactly
-        # as selective as he is (and is the more conservative direction for a funded
-        # account). Pass lower_bound=-20, upper_bound=120 to restore the old behaviour.
         df['commercials_index']  = self._scale(df['comm_net'],  comm_min,  comm_max)
         df['large_specs_index']  = self._scale(df['lspec_net'], lspec_min, lspec_max)
         df['small_specs_index']  = self._scale(df['sspec_net'], sspec_min, sspec_max)
@@ -151,9 +118,6 @@ class COTIndex:
             mx = df[col].rolling(window=ext, min_periods=1).max()
             df[col + '_extreme'] = self._scale(df[col], mn, mx)
 
-        # Module 3, lesson 2 at 32m52s. The 120/-20 markers refer to
-        # actual three-year highs/lows. Keep 80/20 scoring on the ordinary
-        # index, never stretch the whole curve to the marker range.
         for net, group in [('comm_net','commercials'), ('lspec_net','large_specs'),
                            ('sspec_net','small_specs')]:
             values = df[net]
@@ -170,11 +134,6 @@ class COTIndex:
 
         # ALL-TIME expanding extreme: normalize each week against all prior
         # history available up to that point (expanding window).
-        #
-        # Bernd: "pull as much data as you can" — a position that is extreme
-        # versus the ENTIRE CFTC history (~30 years for Gold, WTI, etc.) carries
-        # far more weight than a reading that is only extreme versus 156 weeks.
-        #
         # Using expanding() gives a TIME SERIES so the dashboard can plot how
         # the all-time context has evolved.  The companion
         # producer_vs_retailer_summary() method uses the GLOBAL min/max for a
@@ -339,7 +298,7 @@ class COTIndex:
         """
         Determine COT directional bias from latest data.
 
-        Asset-class-specific interpretation (Hybrid AI course, OTC 2025):
+        Interpretation by asset class
         - Commodities / Energies: Trade WITH Commercials (>=80 bullish, <=20 bearish)
         - Forex: Non-Commercials extreme positioning
         - Equities / Indices: Non-Commercials with shorter (26-week) lookback
@@ -378,28 +337,6 @@ class COTIndex:
             primary, ext = lspec_idx, lspec_ext
             contrarian = False
         elif asset_class == 'forex':
-            # 2026-08 FTW vision audit C-22 -- forex primary group corrected
-            # Non-Commercials -> RETAIL (small specs), CONTRARIAN.
-            # The prior Non-Commercials assignment cited CW05 FX Edition (Jan 2024)
-            # as its evidence; a full frame-by-frame vision re-read of that exact
-            # chapter shows Bernd naming ONE group on every pair he analyzes
-            # (DXY, AUD, NZD, GBP) -- "retail"/"retailers" -- and never saying
-            # "commercial"/"non-commercial"/"fund manager" once in the session:
-            #   DXY: "retailers getting slowly more bullish again... which is great
-            #        because we need the dollar first to come a little bit lower"
-            #        (retail bullish -> his bias bearish = CONTRARIAN)
-            #   NZD: "we look at the retail data... I don't even look at the charts
-            #        I just look... where the retail spikes"
-            # Corroborated by independent live chapters: CW08-2024 Euro -- "retailers
-            # are getting super bearish on the euro" with on-screen retail index 0.95
-            # (extreme short) -> "maybe a scenario for a short term euro move [up]"
-            # (contrarian confirmed on-screen); CW11 retail explicit on AUD/CHF.
-            # NOTE the OTC M3 L2 teaching lesson demos forex COT with Commercials --
-            # teaching-vs-live corpus conflict documented in CODE_FINDINGS C-15/C-22;
-            # the live Weekly Outlook corpus (4+ chapters, unanimous, incl. the very
-            # chapter previously cited as evidence) governs the live system.
-            # Phase 21 USD-base quote-currency inversion in BP_rules_engine still
-            # applies unchanged (it operates on the returned bias, group-agnostic).
             primary, ext = sspec_idx, sspec_ext
             contrarian = True
         elif asset_class in ('equity_indices', 'equities'):
@@ -416,37 +353,9 @@ class COTIndex:
             primary, ext = comm_idx, comm_ext
             contrarian = False
         elif asset_class == 'crude_oil':
-            # 2026-08 FTW vision audit C-44 -- CL=F split out of 'energies'
-            # (Commercials) to RETAIL CONTRARIAN. Three independent live Weekly
-            # Outlook chapters name RETAIL on crude, all contrarian, with no
-            # chapter anywhere naming Commercials for crude:
-            #   CW47 (2023-11-18): "the retailers are getting fully bearish"
-            #        -> he turns bullish (contrarian long)
-            #   CW08 (2024-02-19): "look at what happens when the retailers
-            #        usually are they usually are short we see a rise in price"
-            #        -> retail short precedes rallies (contrarian, stated as a rule)
-            #   CW11 (2024-03-09): "retailers are getting super bullish" /
-            #        "we are overvalued retailers are bullish then we can short
-            #        this as well crude oil" -> retail long -> he shorts
-            # The 'energies -> Commercials' grouping came from the Hybrid AI /
-            # OTC teaching material; the LIVE corpus disagrees for crude. Same
-            # teaching-vs-live conflict resolved the same way as forex (C-22),
-            # and deliberately scoped to CRUDE ONLY -- HO/RB/QM/BZ keep the
-            # 'energies' Commercials default because no live evidence covers them.
-            # Nat gas already had its own retail-veto/non-comm branch (Phase 41).
             primary, ext = sspec_idx, sspec_ext
             contrarian = True
         elif asset_class == 'nat_gas':
-            # Phase 41 S-01 (chunk2 speech): LESSON 2 PART 3 ENERGIES frames + FT Signals Apr23
-            # both show "Fund Managers" (non-commercials/lspec) as the DISPLAYED primary COT panel
-            # for NG=F. The retailer panel is a SECONDARY contra signal -- Bernd says
-            # "retailers buying is troublesome" (contra alarm) while reading Fund Managers as the
-            # directional primary. CW07 (chunk6 speech) transcript 0:24:40 confirms retailers are a
-            # VETO signal: "if retailers are getting more bullish I'm not willing to get in any long."
-            # Architecture: non-commercials (lspec) are PRIMARY; retailer extreme = directional veto.
-            # Using lspec (non-commercials) as primary, non-contrarian (like forex).
-            # The retailer veto is handled in BP_rules_engine._analyze_fundamentals via the
-            # cross_category_signal / directional-alignment veto logic.
             primary, ext = lspec_idx, lspec_ext
             contrarian = False
         else:
@@ -466,21 +375,6 @@ class COTIndex:
         # GC=F Aug 2023 is the canonical example: comm_idx_26w=68.59 (approaching) +
         # comm_net_extreme_156w=86.32 (historic extreme) → Bernd = long gold.
         # Signal strength is 'normal' (not 'strong') since the 26w hasn't confirmed yet.
-        #
-        # IMPORTANT: Only applies to COT-is-king asset classes (commodities, precious_metals,
-        # energies, nat_gas). "COT is king" is Bernd's rule SPECIFICALLY for commercial hedgers
-        # in commodity markets — NOT for equity indices or forex where non-commercials are used
-        # and COT is a confluence enhancer, not an override trigger.
-        # Restricting to COT-king classes prevents false bearish signals on ES/YM/NQ from
-        # non-commercial extreme positioning at the 156w scale. (Phase 18 regression fix)
-        # Phase 43 Fix-A: extend 156w approaching-extreme trigger to forex.
-        # Chapter 016 (COT Non-Commercials, Phase 43 corpus audit) verbatim:
-        # "when we come from multi year extremes that's when we pay attention right multi year high"
-        # Bernd applies the identical multi-year extreme logic to forex non-commercials as to
-        # commodity commercials. Phase 18 restricted this to COT-king classes only; the
-        # forex exclusion was a regression-prevention measure for equity indices (ES/YM/NQ),
-        # not a deliberate exclusion of forex. (C-22 later moved the forex primary_col
-        # to 'small_specs_index' retail-contrarian; the 156w trigger itself still applies.)
         _COT_KING_CLASSES_156W = ('commodities', 'energies', 'precious_metals', 'nat_gas',
                                    'soft_commodities', 'forex', 'crude_oil')
         if bias == 'neutral' and asset_class in _COT_KING_CLASSES_156W:
@@ -568,7 +462,7 @@ class COTIndex:
         lookback_weeks: int = 26,
     ) -> str:
         """Detect bullish / bearish COT-vs-price divergence over the recent
-        lookback window (HAI Module 3 Lesson 1 Part 3 — non-commercials).
+        lookback window for non-commercial positions.
 
             Bullish divergence: price makes new LOW + COT index makes HIGHER low
             Bearish divergence: price makes new HIGH + COT index makes LOWER high
@@ -617,10 +511,7 @@ class COTIndex:
         self,
         cot_calculated: pd.DataFrame,
     ) -> Dict[str, str]:
-        """Pairwise COT category relationships — the relational layer Bernd
-        teaches across all three courses (OTC L2 retailers/commercials side-
-        by-side; HAI Mod 3 L1 Part 2 retailers contrarian; FT outlooks
-        "smart money on one side, retail on the other" pattern).
+        """Compare pairs of trader categories for opposite extremes.
 
         The single-category extreme is weaker than the RELATIONAL pattern.
         When commercials AND retailers sit at OPPOSITE extremes simultaneously,
@@ -732,24 +623,13 @@ class COTReport:
         symbol_hint: str = '',
     ) -> Optional[Dict[str, str]]:
         """
-        Implements Bernd's "Golden Rule" zero-line crossing on the raw COT Report
-        commercials net curve. Asset-class-specific because the implication
-        flips between metals and equities.
-
-        Visually confirmed (frame_002887, COT PART 2 lesson):
-            "Golden Rule Precious Metals: If Commercials are NET Long
-             — The ultimate buy signal."
-
-        Visually confirmed inverse for equity indices (frame_000534/000557,
-        CW24 funded session): commercials net long = bearish (commercials
-        hedging long inventory).
+        Check the raw commercial net positioning zero crossing. Net long is interpreted as bullish for precious metals and bearish for equity indices.
 
         Returns {'signal': 'buy'|'sell', 'rule': '...', 'state': 'entered'|'sustained'}
         or None when the rule does not apply / no signal.
         """
         if cot_df is None or cot_df.empty or 'comm_long' not in cot_df.columns:
             return None
-        # Platinum exclusion (HAI Mod 4 PMs practical: "in platinum it will not show this").
         if symbol_hint:
             sh = symbol_hint.lower()
             if any(p in sh for p in ('platinum', 'pl=f', 'ppltf')) or sh.startswith('pl'):
@@ -912,12 +792,7 @@ class Valuation:
     def get_bias(self, valuation_df: pd.DataFrame, return_strength: bool = False):
         """Determine valuation bias by reading each REFERENCE LINE individually.
 
-        This mirrors the Pine Script `Valuation` indicator (CampusValuationTool):
-        the indicator plots 3 separate lines (one per reference symbol) and
-        the trader visually reads each one against the +/- 75 threshold.
-        Bernd does NOT average the lines; he says things like "DXY line is
-        undervalued, bond line is undervalued, gold line is undervalued =
-        all 3 agree, strong bullish bias".
+        Compare each of the three reference lines independently against the thresholds.
 
         Bias decision per line:
           line >= +75  -> bearish (extreme overvalued)
@@ -1151,11 +1026,7 @@ class Seasonality:
                  timeframe: str = 'weekly', asset_class: Optional[str] = None) -> str:
         """Determine seasonality bias for upcoming period (single lookback).
 
-        Phase 31 hybrid: lookahead is in DAYS forward (Bernd verbatim "I just
-        project 30 days in the future for me that's enough") with per-asset-
-        class overrides for equity indices which Bernd reads on monthly-
-        roadmap horizon (~3 months). Days are converted to bins based on
-        the binning timeframe:
+        Convert the forward window in days to the requested binning timeframe.
           daily  : 1 bin per day  -> lookahead_bins = days
           weekly : 1 bin per week -> lookahead_bins = ceil(days/7)
           monthly: 1 bin per month-> lookahead_bins = ceil(days/30)
@@ -1325,10 +1196,7 @@ class TrueSeasonality:
     """
     True Seasonality v1.1 (proprietary forward-projection seasonal indicator).
 
-    Visually confirmed in Stage 2 audit (HAI Module 3 Lesson 3 — `_Campus True
-    Seasonality V1.1_protected_V1`, typical params (lookback_years=10,
-    forward_bars=150)). Differs from `Seasonality.calculate_multi` in two
-    important ways:
+    Typical parameters are 10 years of history and 150 forward bars. Two differences from Seasonality.calculate_multi follow.
 
     1. Outputs a SINGLE composite line, not three lookback curves.
     2. Projects FORWARD `forward_bars` past the current date, so the trader

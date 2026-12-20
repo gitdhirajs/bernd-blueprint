@@ -61,6 +61,4 @@ if timeframe.multiplier == 1
         _nof_bins := 12
         _slot   := month(time_close)
 
-// (... full plotting/projection code abbreviated for the .pine reference -- see
-// in-script comments at top of file for the algorithm summary. Full source is
-// preserved in the project conversation transcript.)
+// This reference covers the calculation only. See indicator/ for the full projection script.

@@ -558,13 +558,7 @@ class DataFetcher:
             else self.DEFAULT_COT_SNAPSHOT_DIR
 
         self.allow_cot_simulation = allow_cot_simulation
-        # When True, fetch_cot_data() transparently calls fetch_cot_full_history()
-        # so the COT normalization (rolling 52w / 156w extremes / all-time bands)
-        # runs against the complete CFTC dataset (~30-40 years for major contracts)
-        # instead of the default 260-week (5-year) window.
-        # Bernd: "pull as much data as you can."
-        # Trade-off: ~1-2 seconds extra per unique CFTC code on first call;
-        # subsequent calls hit the in-process cache instantly.
+        # Use full CFTC history for long rolling windows. The first request per code is slower.
         self.full_history_cot = full_history_cot
         self._cot_cache: Dict[str, pd.DataFrame] = {}
         # Cache OHLCV by (symbol, interval, period) so repeat calls within one
@@ -1019,11 +1013,7 @@ class DataFetcher:
                 return pd.DataFrame()
             return df
 
-        # full_history_cot mode: transparently delegate to the paginated
-        # full-history fetch so the scanner uses 30+ years of CFTC data for
-        # all COT normalization and extreme detection (Bernd: "pull as much
-        # data as you can").  The full-history cache key is distinct so the
-        # standard 260-week cache is never evicted.
+        # Full history uses a separate cache from the default 260-week window.
         if self.full_history_cot:
             return self.fetch_cot_full_history(cftc_code)
 

@@ -26,11 +26,6 @@ class BiasSignal:
     NEUTRAL = 'neutral'
 
 
-# Per-asset-class indicator parameters per the Hybrid AI course defaults
-# (HAI 1:19:59 "weeks look back, 156... and the 26") with the Funded Trader
-# commodity override (FT 02.03.2024 [0:15:38] "52 weeks... whole planting
-# and harvesting season"). Equities use ROC=13 on Valuation (longer/smoother
-# per OTC L8); commodities use ROC=10.
 COT_LOOKBACK_BY_CLASS = {
     'forex':             26,   # Hybrid AI default
     'commodities':       52,   # Funded Trader override -- planting/harvest cycle
@@ -50,33 +45,11 @@ COT_LOOKBACK_BY_CLASS = {
 }
 
 # Soft agricultural commodities — COT group assignment (Phase 14 correction):
-#
-# Corpus evidence (Trading Doc chapters 108-186):
-#   - Grains (Corn ZC=F, Wheat ZW=F, Soybeans ZS=F): Bernd uses COMMERCIALS
-#     explicitly. Ch.159 (CW07 Corn): "commercials are bullish." Ch.168
-#     (CW05 Soybeans): Bernd says the retailer line is "not real retailers."
-#   - Cotton (CT=F): Ch.113/Ch.144 (Nov-Dec 2023): "smart money commercials
-#     bullish + retailers bearish = buy cotton." Later sessions confirm Commercials.
-#   - Coffee KC=F: Phase 16 transcript audit — 03_funded.txt lines 6805-6810:
-#     Bernd says coffee retailers are "not real retailers" and explicitly
-#     notes "commercials obviously impact." Moved to 'commodities' class
-#     (Commercials 52w). Same language used for Soybeans (Ch.168).
-#   - Cocoa CC=F, Sugar SB=F, OJ=F: corpus silent/unclear; retain NonComm 26w.
-#
 # Grains + Cotton are now routed to 'commodities' class (Commercials 52w)
 # by removing them from this frozenset. KC=F also moved out (Phase 16).
 SOFT_COMMODITY_SYMBOLS = frozenset({
     'SB=F',  # Sugar  — NonCommercials divergence (corpus silent)
     'OJ=F',  # Orange Juice — NonCommercials divergence (corpus silent)
-    # KC=F Coffee removed (Phase 16): retailers "not real retailers"; Commercials
-    # are the primary driver → falls through to 'commodities' (Commercials 52w)
-    # ZC=F Corn, ZW=F Wheat, ZS=F Soybeans, CT=F Cotton removed (Phase 14):
-    # these use Commercials (Ch.159/168/113/144) → fall through to 'commodities'
-    # CC=F Cocoa removed (full-corpus indicator audit, 2026-07): two independent
-    # settings-dialog frames (Ch.082 frame_002405, Ch.089 frame_003397) both show
-    # DisplayNonCommercialTradersIndex=false + WeeksLookBack=52 for @CC — i.e.
-    # Commercials primary, 52w, Non-Commercials explicitly disabled. Falls through
-    # to 'commodities' default (Commercials 52w), matching the dialog evidence.
 })
 
 # Blueprint Cheatsheet (OTC Module 2) fix — Natural Gas:
@@ -86,11 +59,6 @@ SOFT_COMMODITY_SYMBOLS = frozenset({
 # make relative-to-DXY analysis uninformative).
 NAT_GAS_SYMBOLS = frozenset({'NG=F', 'QN=F'})  # full + mini
 
-# Phase 41 chunk 1 speech audit: Zone Qualifiers lesson frame_004397 shows
-# ZigZag % ( High , Low , 5 , white, 3 ) on @CL daily chart.
-# Energies (CL, HO, RB, QM) need a 5% daily ZigZag (vs the 3% global default)
-# because crude oil's daily ATR is ~$2-4 on a $70-80 contract (~3-5%) making
-# 3% thresholds too fine and generating spurious pivots.
 ENERGY_SYMBOLS = frozenset({'CL=F', 'QM=F', 'HO=F', 'RB=F', 'BZ=F'})
 
 # Phase 23 (Task 3): JPY uses 52-week COT lookback (not the 26w forex default).
@@ -100,28 +68,8 @@ ENERGY_SYMBOLS = frozenset({'CL=F', 'QM=F', 'HO=F', 'RB=F', 'BZ=F'})
 # 80/20 extremes and produces directional signals matching Bernd's verbal calls.
 JPY_SYMBOLS = frozenset({'USDJPY=X', '6J=F', 'JPYUSD=X', 'JPYUSD'})
 
-# Full-corpus indicator audit (2026-07): CL=F (Crude Oil) COT lookback.
-# Two independent settings-dialog frames (Ch.136 frame_001504, Ch.164 frame_000241)
-# both show `WeeklyLookBack = 26` on the Campus Smart Money Index for @CL, with
-# verbal confirmation ("it's 26 already short term" / "26 weeks look back...
-# short term look back"). Overrides the 'energies' class default of 52w, which
-# was calibrated for the general planting/harvest commodity cycle and does not
-# apply to crude specifically.
 CRUDE_OIL_COT_26W_SYMBOLS = frozenset({'CL=F'})
 
-# 2026-08 FTW vision audit C-44: crude oil COT trader group.
-# CL=F is split out of the 'energies' class (which trades WITH Commercials, per the
-# Hybrid AI / OTC teaching material) because the LIVE Weekly Outlook corpus reads
-# RETAIL, contrarian, on crude -- three independent chapters, no counter-evidence:
-#   CW47 2023-11-18 "the retailers are getting fully bearish"      -> contrarian long
-#   CW08 2024-02-19 "when the retailers ... are short we see a rise in price"
-#   CW11 2024-03-09 "retailers are getting super bullish" -> he shorts crude
-# Scoped to CRUDE ONLY on purpose: HO/RB/QM/BZ have no live COT-group evidence and
-# stay on the 'energies' Commercials default.
-# NOTE: routing lives in TWO places that must stay in sync --
-#   RulesEngine._indicators_for_class  (effective_class)
-#   RulesEngine._analyze_fundamentals  (cot_effective_class)
-# plus the 'crude_oil' branch in BP_indicators.COTIndex.get_bias.
 CRUDE_OIL_SYMBOLS = frozenset({'CL=F'})
 
 # Symbols where Valuation is explicitly excluded from Bernd's analysis.
@@ -149,23 +97,12 @@ COT_SKIP_SYMBOLS = frozenset({'NFLX'})
 # to use a (4,) lookback tuple instead of the standard (5, 10, 15).
 BTC_SYMBOLS = frozenset({'BTC-USD', 'BTC=F', 'BTCUSD', 'BTC/USD'})
 
-# Phase 41 GAP-C6-S-01: RTY=F (Russell 2000) has insufficient history for 10yr seasonality.
-# Source: FT CW08 17.02.2024 transcript 0:22:25 -- Bernd: "seasonality 10 years, of course,
-# no data, no data, no data" when attempting to show RTY seasonality.
-# Use 5yr-only lookback for RTY (similar to BTC short-history treatment).
 RTY_SYMBOLS = frozenset({'RTY=F', 'IWM', 'RUT'})
 
 # Phase 15 — Equity index constituent-analysis Valuation.
-#
-# From Ch.157 (CW40): "the two most important stocks is Apple and is Microsoft
-# that they are not overbellied. Right. Apple is undervalued. And if you look
-# at Microsoft here as well [undervalued]... So if these two are undervalued,
-# you can buy NQ / ES."
-#
 # Bernd reads individual-stock Valuation to INFER the index direction.
 # He does NOT look at NQ=F or ES=F Valuation directly — the index is too
 # correlated with the macro references (DXY/ZN/ZB) to give an independent signal.
-#
 # Implementation rule (Phase 6/CLAUDE.md P2 / Ch.157):
 #   Primary gate: AAPL + MSFT (for NQ/ES); MSFT + UNH (for YM DOW).
 #   If BOTH primaries are NOT strongly overvalued → constituent_val = 'bullish'
@@ -188,24 +125,10 @@ EQUITY_INDEX_CONSTITUENTS: Dict = {
 }
 
 # Pine default Length is 10; every non-equity class uses it.
-#
-# 2026-08 FTW vision audit -- 'equities' corrected 30 -> 13. Evidence, from two
-# independent corpora that agree:
-#   * OTC Module 3 / Lesson 3 (Valuation) slide table, frame_000727, verbatim:
-#     "Equity indices and stocks -> 13 days short term / 30 days long term."
-#   * Same lesson, LIVE on an AAPL chart (frame_001253): he edits ROC 10 -> 13
-#     saying "I'm going to change the ROC from 10 to 13"; the title bar updates
-#     to `...13 100 100 -100 75 -75`.
-#   * Weekly Outlook CW18 (2023-04): 10 stocks with UN-truncated labels all read
-#     Length=13; two live index dialogs edit 30 -> 13 (@NQ) and 10 -> 13 (@ES),
-#     with "put here on 13 is as better for indices".
-#   * Weekly Outlook CW05 (2023-01): MSFT Format Study dialog reads 13.
-#
 # Why the previous 30 was wrong: 30 is the *long term* alternate view, not the
 # stock default. It only ever appears as a value being edited away from, or as a
 # deliberate long-horizon toggle -- e.g. CW07-Corn (2024-02) where he switches
 # 10 -> 30 narrating "short term" -> "long term valuation", on corn.
-#
 # Why the old "tested: 13 came out wildly more bearish" note does not apply: that
 # test ran Length=13 against THREE reference lines. His stock config uses ONE
 # reference (bonds only -- see VALUATION_REFS['equities']). It falsified a
@@ -368,14 +291,6 @@ class RulesEngine:
         # == STEP 4: LTF Zone Detection + multi-timeframe alignment ==
         ltf_zones = self.zone_detector.detect_zones(ltf_df, symbol, ltf, trend=trend)
         ltf_zones = self.zone_detector.align_multi_timeframe(htf_zones, ltf_zones)
-        # Big Brother / Small Brother filter (OTC 2025 L3): tag LTF zones
-        # with their HTF parent. Strict mode is opt-in via config since
-        # Bernd does take some "no-big-brother" trades when the LTF zone is
-        # a clean RBR/DBD with high qualifier scores.
-        # C-124: "Rule 6: HTF Coverage" appears in 46 of 273 rules extracted from the
-        # course (17%), second only to freshness -- and it has always defaulted to False
-        # and is absent from BP_config.yaml entirely. Env override added so it can be
-        # A/B'd like every other flag; the config value remains the default source.
         require_bb = bool(self.config.get('require_big_brother', False))
         if os.environ.get('BP_REQUIRE_BIG_BROTHER') == '1':
             require_bb = True
@@ -532,15 +447,6 @@ class RulesEngine:
             logger.info(f"[{symbol}] Zone direction {zone_dir} conflicts with consensus {consensus}")
             return None
 
-        # Phase 6 P1 (Ch 156): equity-index shorts require BOTH retailer-extreme
-        # AND Treasury Bond ROC actively rolling negative (not merely positioned).
-        # Bernd: "we need the help of other Treasury bonds [to roll over]".
-        # Phase 37 NOTE: gate is wired to 'equities' (individual stocks) but
-        # rulebook says it should be 'equity_indices'. Tried Phase 37 fix on
-        # 2026-05-25: Stage 1 dropped because the gate started blocking some
-        # legitimate Bernd short calls on indices. Reverted per user "100%
-        # Bernd-clone" goal. Bernd takes the discretionary call without this
-        # gate; copying his behavior means NOT enforcing the gate either.
         if zone_dir == 'short' and asset_class == 'equities':
             gate_ok, gate_reason = self._equity_index_short_cross_asset_gate(
                 symbol=symbol,
@@ -1100,22 +1006,6 @@ class RulesEngine:
         range_span = range_max - range_min
         location_pct = 50 if range_span <= 0 else (current - range_min) / range_span * 100
 
-        # C-84 EXPERIMENTAL, DEFAULT OFF: price OUTSIDE the zone range is NO SETUP,
-        # not a directional read. Source: "Practical Application - Location"
-        # (OTC course, 05.03.2024), working a live NVDA chart at an all-time high:
-        #   0:47:55 "this is a little bit tricky, obviously, because we are at an
-        #            all-time high"
-        #   0:51:00 "we have here our areas. I mean, this is very high."
-        #   0:51:45 "it doesn't look, doesn't look that nice, to be honest"
-        #   0:53:11 "that's the question if price comes ever back to this area"
-        # He treats beyond-the-range as UNTRADEABLE and waits for price to return --
-        # he does not call it bearish. Our code labels exactly that condition 'bearish'
-        # because price sits at the top of the Fib.
-        # Measured (C-80): 27% of rows have location_pct outside [0,100], spanning
-        # -571 to 1594, and the bearish reads among them are 35% accurate.
-        # The same session confirms the THIRDS are his: 0:15:22 "we would split that
-        # level into two, into three sections" -- so the 33/67 cut stays; only the
-        # out-of-range case changes.
         _loc_outside_neutral = bool(
             (self.config.get('rules', {}) or {}).get('outside_range_is_no_setup', False)
             or os.environ.get('BP_OUTSIDE_RANGE_NEUTRAL') == '1'
@@ -1136,17 +1026,6 @@ class RulesEngine:
         else:
             location = 'neutral'
 
-        # C-81 EXPERIMENTAL, DEFAULT OFF: location per the COURSE definition.
-        # OTC Blueprint Strategy Course p.45, "Practical Application - Location":
-        #     "1. LOCATION - HTF analysis to identify WHERE, IN TERMS OF LARGER SUPPLY
-        #      AND DEMAND ZONES, PRICE IS MOST LIKELY TO TURN"
-        # That is a question about price being AT a zone, not about its percentile
-        # inside a range. The percentile form measures 83-88% accurate when it says
-        # bullish and only 30-35% when it says bearish (C-79/C-80), in-range and
-        # out-of-range alike -- because "70% of the way up a range" is NOT the same
-        # claim as "at supply, likely to turn down".
-        # This variant only asserts a direction when price is actually INSIDE a
-        # usable HTF zone, and returns neutral otherwise.
         if bool((self.config.get('rules', {}) or {}).get('location_requires_zone_touch', False)
                 or os.environ.get('BP_LOC_ZONE_TOUCH') == '1'):
             _touch = None
@@ -1219,9 +1098,6 @@ class RulesEngine:
             elif location == 'bearish':
                 location = 'bullish'
 
-        # Per OTC Lesson 3 frames 1887-1901: equilibrium location (33-66%)
-        # is "no big brother" territory and degrades zone quality even with
-        # HTF coverage. Returned as `location_pct` for downstream scoring.
         return {
             'location': location, 'trend': trend,
             'location_pct': round(float(location_pct), 1), 'location_source': _loc_source,
@@ -1235,12 +1111,12 @@ class RulesEngine:
     ) -> str:
         """Identify trend using ZigZag pivots (Hybrid AI methodology).
 
-        Per Bernd's course: a pivot is confirmed when price reverses by at
+        A pivot is confirmed when price reverses by at
         least the ZigZag percentage from the most recent extreme.
 
-        ZigZag percentages by timeframe (Hybrid AI defaults + OTC Ch.012):
+        ZigZag percentages by timeframe
           Monthly : ~10%
-          Weekly  : ~6%   (OTC Module 6 Ch.012: "six second percent" on weekly Netflix)
+          Weekly  : ~6%
           Daily   : ~3%
           4H      : ~2%
           1H      : ~1%
@@ -1250,11 +1126,8 @@ class RulesEngine:
         2-4%, so 3% confirms pivots on every swing and generates dozens of
         small reversals that obscure the broader trend. This caused weekly
         equity-index trend detection to show 'downtrend' when the market
-        was clearly in a 12-month uptrend (e.g. ES in Jan 2024). Using 6%
-        for weekly bars matches the OTC course explicit example.
+        was clearly in a 12-month uptrend (e.g. ES in Jan 2024).
         """
-        # Per-timeframe ZigZag defaults (OTC Ch.012 + Hybrid AI course).
-        # config.zigzag_percent overrides only the daily fallback.
         TF_ZIGZAG = {
             '1mo':  0.10,
             '1wk':  0.06,  # OTC Ch.012: "six second percent" on weekly chart
@@ -1264,38 +1137,16 @@ class RulesEngine:
             '15m':  0.01,
         }
         zz_pct = TF_ZIGZAG.get(htf, float(self.config.get('zigzag_percent', 3.0)) / 100.0)
-        # Phase 29 main-thread frame-verified: Ch025 (Energies practical) frame_001246
-        # status bar reads `ZigZag % ( High , Low , 5 , white , 3 )` on @NG weekly.
-        # Override the weekly default for natural gas.
         if symbol in NAT_GAS_SYMBOLS and htf == '1wk':
             zz_pct = 0.05
-        # Phase 41 chunk 2: per-asset weekly ZigZag overrides.
-        # PA=F (Palladium) frame_002744: ZigZag weekly = 15%.
-        # ZW=F (Wheat) frame_000509: ZigZag weekly = 10%.
         if symbol == 'PA=F' and htf == '1wk':
             zz_pct = 0.15
         if symbol == 'ZW=F' and htf == '1wk':
             zz_pct = 0.10
-        # Full-corpus indicator audit (2026-07): SI=F (Silver) weekly ZigZag = 10%.
-        # Ch.015 frame_002463 shows the original setting = 10; Bernd interactively
-        # tests 5 and 2 in the customize dialog (frames 002478, 002488) then
-        # explicitly reverts: "I would rather stick with what I had originally
-        # here... 10" (frame_002491, 0:41:30). No override previously coded for
-        # Silver, so it fell through to the 6% global weekly default.
         if symbol == 'SI=F' and htf == '1wk':
             zz_pct = 0.10
-        # Phase 41 chunk 1 speech audit: CL daily ZigZag = 5%
-        # (Zone Qualifiers lesson frame_004397 status bar: ZigZag % (High,Low,5,white,3))
         if symbol in ENERGY_SYMBOLS and htf == '1d':
             zz_pct = 0.05
-        # Full-corpus indicator audit (2026-07): @ES (E-mini S&P 500) uses a flat
-        # 5% ZigZag on ALL timeframes, not the general tiered 10/6/3 table.
-        # Chapter 012 (Module 2 Lesson 3) shows the identical status-bar label
-        # `ZigZag % ( High , Low , 5 , white, 3 )` on the SAME @ES chart across
-        # Weekly (frames 002513/002616), Monthly (frame_002793), and Daily
-        # (frame_002917) — a single flat setting confirmed on three timeframes
-        # of one instrument, overriding whichever tiered default would otherwise
-        # apply.
         if symbol == 'ES=F' and htf in ('1mo', '1wk', '1d'):
             zz_pct = 0.05
 
@@ -1328,12 +1179,6 @@ class RulesEngine:
         lower_highs  = all(hh_vals[i] < hh_vals[i-1] for i in range(1, len(hh_vals)))
         lower_lows   = all(ll_vals[i] < ll_vals[i-1] for i in range(1, len(ll_vals)))
 
-        # OTC Lesson 4 frames 378/466: pivot requirements are ASYMMETRIC.
-        # Uptrend = higher LOWS are mandatory ("Required: 2x HL"); higher
-        # highs are optional ("not necessarily required"). Downtrend = lower
-        # HIGHS are mandatory; lower lows optional. Bernd shows that price
-        # can carve a sideways top while higher lows still rise = still an
-        # uptrend if HLs are intact.
         if higher_lows:
             return 'uptrend'
         if lower_highs:
@@ -1488,14 +1333,11 @@ class RulesEngine:
                 val_length = override.get(_tf_key, override.get('roc', val_length))
 
         # C-87 (2026-08-24) EXPERIMENTAL, DEFAULT OFF -- weekly Valuation Length.
-        #
         # Measured on the transcribed Practical Application corpus
         # (gemini/mine_practical.py, n=219 CampusValuationTool legend frames
         # carrying a parsable argument list):
-        #
         #     Weekly charts  n=59   L13:53 (90%)  L10:3   L30:3
         #     Daily  charts  n=115  L10:57  L30:50 (93% combined)  L13:6 (5%)
-        #
         # Weekly+13 is supported by 7 DISTINCT chapters, so it is not a
         # single-session artifact; excluding the Corn-heavy 2024-02-08 chapter
         # it still holds 16/22 = 73%. Daily+{10,30} holds at 94% with Corn
@@ -1504,27 +1346,18 @@ class RulesEngine:
         # suspected ("13 is the weekly end-of-bend value only") and what
         # VALUATION_LENGTH_BY_CLASS's equity_indices comment read as a
         # disagreement BY DATE.
-        #
         # All 60 `cycle_per_symbol` entries are flat ints sourced from DAILY
         # sightings, and the weekly income stream computes Valuation on WEEKLY
         # bars, so today every weekly scan applies a daily-sourced ROC period.
         # This flag substitutes the measured weekly value instead.
-        #
-        # MEASURED 2026-08-24, back-to-back A/B on all 133 ground-truth rows
-        # (validate_against_lectures.py --verdicts all_traders_ground_truth.csv
-        # --min-confidence low). Control run was byte-identical to the pre-patch
-        # baseline, so the flag is inert when off:
-        #
         #     control    MATCH 77 (58%)  hold 46  OPPOSITE 10   longs 66/100  shorts 11/32
         #     flag ON    MATCH 78 (59%)  hold 44  OPPOSITE 11   longs 67/100  shorts 11/32
-        #
         # The Valuation bias changed on 19 of 132 rows, but only 4 verdicts moved,
         # and every one of them came from `val bearish -> neutral`:
         #     SI=F    2023-02-18  hold     -> MATCH      (gain)
         #     BTC-USD 2023-05-13  OPPOSITE -> miss       (gain)
         #     USDCHF  2023-06-20  hold     -> OPPOSITE   (loss)
         #     SI=F    2023-09-23  hold     -> OPPOSITE   (loss)
-        #
         # +1 MATCH bought with +1 OPPOSITE is the same trade C-79 was rejected
         # for, and an OPPOSITE is the failure mode that costs money. REJECTED as
         # a global default -- flag stays OFF. Kept in the tree because the
@@ -1532,7 +1365,6 @@ class RulesEngine:
         # Valuation materially less bearish, which is the wrong way to push a
         # scoreboard whose shorts already run at 33%. Consistent with C-83 --
         # their bearish calls come from COT, not from Valuation.
-        #
         # Explicit dict-form overrides win
         # over the flag so a frame-verified per-symbol weekly value is never
         # overwritten by the corpus-wide default.
@@ -1548,22 +1380,6 @@ class RulesEngine:
             if not _explicit_weekly:
                 val_length = 13
 
-        # Full-corpus indicator audit (2026-07): forex Valuation threshold
-        # reverted from +-69 back to the general +-75 default.
-        # Phase 38 restored +-69 based on one verbal citation (Ch18 [0:16:33])
-        # plus the Blueprint Cheatsheet annotation for EUR/JPY/GBP/CHF, judged
-        # to outweigh a single settings-dialog frame (Ch018 frame_000183, @EC,
-        # showing 75). A dedicated re-investigation frame-verified the ON-SCREEN
-        # threshold across 5 independent sightings spanning AUD (Ch074), EUR
-        # (Ch173), CHF and GBP (Ch167 CW05 FX Edition — a genuine LIVE session,
-        # not a teaching demo), and an equity-index Valuation variant: every
-        # single one draws +-75. Zero on-screen sightings of 69/-69 anywhere in
-        # the corpus. The +-69 figure traces only to the Cheatsheet spreadsheet
-        # annotation with no corresponding on-screen indicator configuration
-        # ever found — it appears to be a cheatsheet-only note that was never
-        # actually wired into the live tool. Dropping the forex-specific
-        # override entirely; forex now uses the same +-75 default as every
-        # other asset class.
         val_overvalued  = self.valuation.overvalued
         val_undervalued = self.valuation.undervalued
 
@@ -2278,9 +2094,6 @@ class RulesEngine:
                 elif symbol in NAT_GAS_SYMBOLS:
                     _seas_engine = Seasonality(multi_lookbacks=(5, 10))
                     multi = _seas_engine.calculate_multi(seasonal_df, timeframe='weekly')
-                # Phase 41 GAP-C6-S-01: RTY=F has no 10yr seasonality data.
-                # CW08 transcript 0:22:25: "seasonality 10 years, of course, no data."
-                # Use 5yr-only lookback to avoid empty multi dict.
                 elif symbol in RTY_SYMBOLS:
                     _seas_engine = Seasonality(multi_lookbacks=(5,))
                     multi = _seas_engine.calculate_multi(seasonal_df, timeframe='weekly')
@@ -2298,34 +2111,17 @@ class RulesEngine:
             except Exception as e:
                 logger.warning(f"Seasonality calculation failed: {e}")
 
-        # Phase 24: equity-index constituent SMA-proxy bias.
-        # Computed when constituent OHLCV is available so consensus can route
-        # a bullish thesis through to the index when (a) cycles agree bullish,
-        # (b) loc='bearish' (index at ATH), and (c) the primary constituent
-        # stocks are themselves below their 3yr SMA. Bernd verbatim:
-        # "if these two [AAPL+MSFT] are undervalued, you can buy NQ / ES."
         constituent_bias = 'neutral'
         # C-98 (2026-08-27) EXPERIMENTAL, DEFAULT OFF -- BP_BASKET_INHERIT=1
-        #
-        # Second half of the wiring break described in run_goldtest's fetch gate.
-        # `_bias_consensus` already carries a Phase 39 branch that reads
-        # `constituent == 'bullish'` for a mega-cap STOCK and returns bullish --
-        # "Bernd Ch.157 verbatim ... When AAPL+MSFT read undervalued, he extends
-        # the bullish bias to the rest of the mega-cap basket". That branch has
-        # never executed, because this producer only runs for equity_indices, so
-        # a stock's `constituent` is hardcoded 'neutral' by the line above.
-        #
         # Nothing in the tree records it as tested-and-rejected; the Phase 42
         # cycle override, by contrast, carries its rejection inline. This reads as
         # a half-wired feature, and there is precedent in the same file: "Phase 28
         # A1 fix: wire constituent bias into consensus ... (was dead code because
         # goldtest harness built the dict separately)".
-        #
         # Evidence for wanting it live: of 241 cases the engine gets wrong, 24 have
         # the trader explicitly stating a group thesis -- "part of the mega-cap
         # basket call", "one of the mega-cap drivers supporting the stock market" --
         # and 18 of those 24 are exactly `truth=long, system=neutral`.
-        #
         # WHY IT MIGHT STILL LOSE, and why it is default OFF: the engine already
         # over-calls long. The second-biggest error bucket is 83 cases of
         # `truth=neutral, system=long`. A rule that converts neutrals into longs
@@ -2381,10 +2177,6 @@ class RulesEngine:
         bullish AND Treasury Bond ROC actively rolling from positive toward
         negative. Either signal alone is insufficient.
 
-        Bernd: "right now I just don't see the short coming. Retailers are
-        getting more and more bullish on the weekly... we need the help of
-        other Treasury bonds [to roll over]."
-
         Returns (allowed, reason).
         """
         # FIX Bug 3: COTIndex.calculate is an INSTANCE method, not a static.
@@ -2431,20 +2223,9 @@ class RulesEngine:
     ) -> str:
         """Synthesize biases into a final directional call.
 
-        Phase 11 — Bernd's ACTUAL hierarchy (replaces flat 3-of-5 equal vote).
-
-        Frequency analysis across 186 course/session transcripts:
-          92% — Valuation checked first
-          88% — Location / zone presence checked
-          76% — Seasonality as supporting context
-          64% — Trend direction
-          48% — COT (confluence enhancer, not primary gate for most trades)
-
         For FUTURES the new hierarchy is:
           Step 1. Location gate  — if loc=='neutral' (equilibrium) → no trade.
-                                   Bernd: "never trade at 50%, no edge there."
           Step 2. Valuation veto — if Valuation strongly OPPOSES location → veto.
-                                   CW38/CW39: "Rule Number One — Valuation."
           Step 3. Counter-trend  — short in uptrend / long in downtrend requires
                                    overwhelming non-trend agreement (Phase 8 H1).
           Step 4. Minimum met    — Location aligned + Valuation aligned = tradeable.
@@ -2492,26 +2273,6 @@ class RulesEngine:
         # can be compared against 'bullish'/'bearish'/'neutral' below.
         # Phase 5 bug-fix: trend was being silently ignored because it never
         # matched the 'bullish'/'bearish' literals in the old vote tally.
-        #
-        # Phase 42 Fix-4b: Use local variables (val/loc/cot/seas) that may have
-        # been modified by pre-normalisation overrides (e.g. Fix-4 Silver val
-        # relaxation). Without this, Fix-4's val='neutral' was correctly applied
-        # to the Valuation-veto check (Step 2) but NOT to the bearish_excl_trend
-        # tally, causing bearish_excl_trend to still count val=bearish and
-        # blocking Fix-9a's bearish_excl_trend==0 condition.
-        # BP_VAL_TREND_ONLY=2 (2026-09-05) EXPERIMENTAL, DEFAULT OFF -- STRICT variant.
-        # Mode 1 (further down) only stops an against-trend Valuation vote from
-        # carrying a counter-trend call in Step 3; measured on the pinned OOS set it
-        # touches 2 of 239 cases. Mode 2 applies the lesson literally: an
-        # against-trend reading is not looked at AT ALL -- Hybrid AI M3 L3 1:54:36
-        # "we don't look at overvalued when we are up trending"; M3 L2 Pt 2 "we don't
-        # use that against trend". So val=bearish in an uptrend / val=bullish in a
-        # downtrend becomes 'neutral' BEFORE the Rule #1 veto (Step 2), the tallies,
-        # and the Step 4 minimum. Intended pairing: BP_INDEX_VALUATION=1 -- with
-        # index Valuation on, the 2023 bull-market "overvalued" readings are what
-        # produced the wrong-direction index shorts (19 changes, 8 broke, 2 fixed);
-        # this mode is the transcript-faithful way to keep the indicator and drop
-        # exactly those readings. Measure; do not flip the default on an argument.
         if os.environ.get('BP_VAL_TREND_ONLY') == '2':
             if trend == 'downtrend' and val == 'bullish':
                 val = 'neutral'
@@ -2626,12 +2387,6 @@ class RulesEngine:
                         and _bear_count == 1
                         and _bull_count >= 1
                     )
-                    # Phase 24 — Constituent route: bullish constituent stocks ALONE
-                    # are enough to override loc='bearish' when cycles agree, even
-                    # if other fundamentals are bearish. Bernd Ch.157: "if these
-                    # two [AAPL + MSFT] are undervalued, you can buy NQ / ES."
-                    # Allow up to 1 bearish fundamental at the index level to
-                    # accommodate early-recovery COT.
                     _constituent_overrides = (
                         _const_n == 'bullish' and _bear_count <= 1
                     )
@@ -2667,14 +2422,6 @@ class RulesEngine:
                             f"bull={_bull_count}) → loc=bullish"
                         )
                     elif not _any_bearish and _bull_count == 0:
-                        # Phase 38 T1 TIER-3: pure-cycle path. When pres+sann cycles
-                        # both agree bullish AND no fundamental is actively bearish,
-                        # fire bullish even without a single bullish indicator.
-                        # Bernd verbatim (Phase 38 case 91 RTY=F Dec 2023): the
-                        # pre-election December seasonal table alone drives the call
-                        # when zone+location are present but indicators are silent.
-                        # Was previously "partial relax to neutral" which left case
-                        # in hold. Promote all-neutral-cycle-bullish to full bullish.
                         loc = 'bullish'
                         biases = dict(biases, location='bullish')
                         normalized = dict(normalized, location='bullish')
@@ -2799,23 +2546,8 @@ class RulesEngine:
         if asset_class == 'equities':
             seas_n = normalized.get('seasonality', 'neutral')
             loc_n  = normalized.get('location',    'neutral')
-            # Phase 38 ZONE-ARRIVAL OVERRIDE (most-confirmed pattern across all
-            # 7 vision agents): when at HQ demand zone (composite >= 7.0) with
-            # location bullish and val not bearish, fire bullish regardless of
-            # other indicators. Bernd verbatim across multiple FT sessions:
-            # "every demand zone can be tried to be bought" + "we are coming
-            # from a demand zone you can go long." Seasonality being locally
-            # bearish does not block the trade — zone arrival is primary.
             if at_zone and zone_composite >= 7.0 and loc_n == 'bullish' and val != 'bearish':
                 return 'bullish'
-            # Phase 39 batch 2: BASKET UNDERVALUATION INHERITANCE.
-            # Bernd Ch.157 verbatim "the two most important stocks is Apple and
-            # is Microsoft." When AAPL+MSFT read undervalued, he extends the
-            # bullish bias to the rest of the mega-cap basket (GOOG/META/NVDA/
-            # AMZN/NFLX/TSLA) even when their own Val reads neutral or bearish.
-            # Constituent_bias bullish from the equity-index proxy is our best
-            # signal that anchor stocks are undervalued — extend that to single
-            # stocks when their Val is not strongly bearish.
             _const_n = normalized.get('constituent', 'neutral')
             _basket_members = {'GOOG', 'GOOGL', 'META', 'NVDA', 'AMZN', 'NFLX', 'TSLA',
                                 'AAPL', 'MSFT'}
@@ -2892,13 +2624,6 @@ class RulesEngine:
         # ----------------------------------------------------------------
 
         # Phase 16 — COT-is-king override for commodities / precious metals / energies.
-        #
-        # HAI transcript line 3473-3477: "what overrules true seasonality are the
-        # commercials... COT is king."  For commodity asset classes specifically, a
-        # strong COT extreme (Commercials or Retailers at multi-year extreme) takes
-        # priority over the Location-derived proposed direction.  This is NOT an
-        # equilibrium bypass — it only fires when COT and Location DISAGREE.
-        #
         # Test-validated with Phase 15 goldtest: 9 GC=F cases fixed, 0 false positives.
         # Only applies when cot_strength='strong' (rolling AND 156w overlay both extreme).
         # Phase 37 NOTE: tried expanding to ('commodities', 'precious_metals',
@@ -2914,13 +2639,6 @@ class RulesEngine:
         # specific trigger than "all bullish indicators" — needs actual
         # retailer-extreme data, not derived from Commercials COT.
 
-        # Phase 39 batch 4+5: ZONE-ARRIVAL RULE for forex/commodities/energies/IR.
-        # When at zone with location committing to a direction and Valuation not
-        # opposing, fire that direction. Bernd verbatim: "at the zone, take the
-        # trade". Phase 38 vision agents confirmed pattern across forex (4 of 5
-        # cases), NG (case 27), ZB (case 72). Excluded asset_classes where
-        # location override logic is already in place (equity_indices has cycle
-        # paths, equities has its own branch above).
         _ZONE_ARRIVAL_CLASSES = ('forex', 'commodities', 'energies', 'interest_rates', 'soft_commodities', 'nat_gas')
         if asset_class in _ZONE_ARRIVAL_CLASSES:
             loc_n = normalized.get('location', 'neutral')
@@ -2975,10 +2693,6 @@ class RulesEngine:
 
         # Phase 40 cotton contrarian moved above zone-arrival block (see earlier).
 
-        # Phase 39 batch 3: Platinum (PL=F) October pre-election seasonal.
-        # Bernd verbatim Case 61 PL Sep 23 2023: "pre-election cycle, platinum
-        # has beginning of October." When at PL with cycle year 3 + October,
-        # fire bullish even if other indicators are neutral.
         if (symbol == 'PL=F' and asset_class == 'precious_metals'
                 and val != 'bearish'):
             try:
@@ -2997,26 +2711,6 @@ class RulesEngine:
             except Exception as _e:
                 logger.debug(f"PL Oct seasonal check skipped: {_e}")
 
-        # Phase 39 batch 1: extend COT-king to equity_indices specifically for the
-        # BULLISH direction only (Bernd verbatim "if commercials are extreme long
-        # I will be a buyer"). Excluding bearish direction protects against false
-        # shorts at ATH (case 78 NQ Oct 2023 where COT was strong-bearish but Bernd
-        # was bullish on cycle). This is one-directional COT-king for equity indices.
-        # 2026-08-25 CONSISTENCY FIX (gated: BP_EFFCLASS=1).
-        # _indicators_for_class derives an EFFECTIVE class from the symbol --
-        # NG=F -> 'nat_gas' (Retailers, contrarian), CL=F -> retail-contrarian,
-        # softs -> 'soft_commodities' -- and routes the COT read accordingly.
-        # _bias_consensus, however, only ever saw the RAW asset_class ('energies'
-        # for NG=F, from both run_scanner and the goldtest). So a COT value
-        # computed under nat_gas retailer-contrarian rules was then consumed as
-        # if it were an energies Commercials read, and COT-is-king fired on it.
-        # Measured on NG=F 2023-03-07 with identical components:
-        #     asset_class='energies' -> bearish   (COT overrides bullish location)
-        #     asset_class='nat_gas'  -> bullish   (matches Bernd's call)
-        # 6 of the 16 COT-drives-a-short-against-Bernd cases are NG=F.
-        # ENABLED 2026-08-25 after measuring +3 cases / 0 regressions on the
-        # 475-case out-of-sample replay (52.8% -> 53.5%). Set BP_EFFCLASS=0 to
-        # revert to the old inconsistent behaviour.
         _eff_class = asset_class
         if os.environ.get('BP_EFFCLASS') != '0' and symbol:
             if symbol in SOFT_COMMODITY_SYMBOLS:
@@ -3048,17 +2742,6 @@ class RulesEngine:
                     cot_fires = True
 
                 if cot_fires:
-                    # The Valuation veto still applies (Rule #1): if val actively
-                    # opposes the COT direction, return hold.
-                    # Phase 43 Fix-B: Exception for precious_metals — val=bearish veto
-                    # is NOT applied when COT-is-king fires bullish for Gold/Silver/Platinum.
-                    # Chapter 018 (Phase 41 chunk-3 frame audit): Bernd explicitly states
-                    # PM Valuation accuracy is "maybe even less than 50%".
-                    # Root cause: during rate-hike regimes ZB (30yr bonds) falls alongside
-                    # Gold, producing a spurious "overvalued vs bonds" reading even as
-                    # Commercials accumulate (the bond-induced Valuation freeze, Phase 7).
-                    # Same principle as Phase 42 Silver Fix-4 — extended to all PMs under
-                    # COT-king. Fix-1 (line below) already prevents PM bearish signals.
                     if cot_direction == 'bullish' and val == 'bearish':
                         if asset_class != 'precious_metals':
                             return 'hold'
@@ -3072,10 +2755,6 @@ class RulesEngine:
                         f"COT-is-king override: cot={cot} overrides loc={loc} "
                         f"for {asset_class} (strength=strong)"
                     )
-                    # Phase 42 Fix-1: PM Commercials being short is structural hedging,
-                    # not a directional sell signal. Bernd: 0 PM shorts in 160 goldtest cases.
-                    # Commercials in gold/silver/platinum hold physical inventory and routinely
-                    # hedge with short futures positions even in bull markets.
                     if asset_class == 'precious_metals' and cot_direction == 'bearish':
                         logger.info("Phase 42 Fix-1: PM COT-is-king bearish suppressed → hold")
                         return 'hold'
@@ -3167,33 +2846,6 @@ class RulesEngine:
             logger.info("Phase 42 Fix-1: PM proposed=bearish suppressed → hold")
             return 'hold'
 
-        # Phase 42 Fix-2: Suppress equity_index SHORT during bullish presidential cycles.
-        # Bernd: 0 equity_index short calls in 2023 (pres[3]=+1 sann[3]=+1).
-        # Applied after Step 1 so it catches any bearish proposal regardless of
-        # whether T1 fired, failed, or was skipped.
-        # 2026-08-25 EQUITY-INDEX LOCATION CORROBORATION (BP_IDX_CORROB=0 to disable).
-        # Measured on the 475-case out-of-sample replay: for equity_indices,
-        # location='bearish' agrees with Bernd only 9/69 times (13%) -- it is close
-        # to anti-predictive, because a Fib 33/66 read calls "expensive" near every
-        # all-time high. Phase 42 Fix-2 already guards bullish presidential cycles,
-        # so 2023 is covered; year-0 (2024) is explicitly NOT ("YM/RTY shorts in
-        # year-0 are allowed" per the note above) and that is where it leaks:
-        # in 2024 the engine fired 8 index shorts on loc=bearish where Bernd took 1,
-        # and produced 0 neutrals where Bernd had 8.
-        # Rather than ban index shorts outright (blanket suppression scored +4 but
-        # BROKE 2 previously-correct calls), require the short to be corroborated by
-        # COT or Valuation. A 13%-accurate signal should not drive a short alone.
-        # Measured: +3 cases, 0 regressions.
-        # 2026-08-26 REFINEMENT (BP_IDX_CORROB_VAL_ONLY=1, default OFF): drop COT
-        # as an acceptable corroborator for an equity-index short. Measured on the
-        # 479-case pinned replay: of the 21 equity-index shorts the engine fired
-        # with cot='bearish', only 4 (19%) matched -- 10 were outright OPPOSITE
-        # (the traders were long) and 7 were false shorts (they were neutral).
-        # These four traders short an index on 11 of 90 index calls, and an
-        # individual stock on 2 of 206. This is the same "finite vs infinite
-        # market" question that already excludes equity_indices from
-        # _COT_KING_CLASSES_156W: non-commercial positioning on a stock-index
-        # future is not the smart-money signal it is in a physical commodity.
         _corrob_val_only = os.environ.get('BP_IDX_CORROB_VAL_ONLY') == '1'
         _cot_corroborates = (not _corrob_val_only) and normalized.get('cot') == 'bearish'
         if (proposed == 'bearish' and _eff_class == 'equity_indices'
@@ -3500,7 +3152,6 @@ class RulesEngine:
             return False, 'entry too far from price on the approach side', m
         return True, 'ok', m
 
-    # Formation names from ZoneDetector._score_zone -> the course acronyms.
     _FORMATION_ACRONYM = {
         'drop_base_rally': 'DBR', 'rally_base_rally': 'RBR',
         'rally_base_drop': 'RBD', 'drop_base_drop': 'DBD',
@@ -3626,7 +3277,7 @@ class RulesEngine:
         pattern_signal: Optional[Dict] = None,
         income_strategy: str = 'weekly',
     ) -> List[Dict]:
-        """Build the three textbook entry options (OTC 2025 Lesson 7).
+        """Build the three entry options.
 
         E1 (Proximal)     — limit at proximal, highest fill probability,
                              may have shallower R:R because price often
@@ -3707,13 +3358,6 @@ class RulesEngine:
         order = {'high': 0, 'medium': 1, 'low': 2}
         return min(qualifying, key=lambda o: order.get(o['fill_prob'], 9))
 
-    # Timeframe drill-down ladder per income strategy (OTC 2025 L3, HAI Mod 6 L6).
-    # Phase 36 correction: Ch175 verbatim "I would not go further down than 600
-    # minutes" means smallest weekly-income timeframe is 10 hours. 4h (240m) is
-    # BELOW 600m so cannot be used for weekly refinement. The previous Phase 35
-    # comment incorrectly claimed "4h is the next interval ABOVE 600m" — that is
-    # wrong direction. Since yfinance does not offer 600m/720m/960m bars, weekly
-    # refinement now floors at 1d. Daily income trades unaffected (retain sub-day).
     REFINE_LADDER = {
         'monthly':  ['1mo', '1wk', '1d'],
         'weekly':   ['1wk', '1d'],
@@ -3803,13 +3447,6 @@ class RulesEngine:
             )
         return best
 
-    # ------------------------------------------------------------------
-    # Zone-quality grade — visually confirmed in frame_001154 (CW10
-    # student trade-review popup, "10 out of 10" rating). Five binary
-    # checks, 2 points each. NOTE: this is ZONE QUALITY only, not the
-    # full trade grade — fundamentals stack on top of this. A zone can
-    # be 10/10 structurally and still lack COT/Valuation alignment.
-    # ------------------------------------------------------------------
     @staticmethod
     def zone_quality_grade(zone: Dict) -> Dict:
         """5-item zone-quality checklist from the visually-verified popup.
@@ -3848,12 +3485,6 @@ class RulesEngine:
             grade = '<5/10'
         return {'grade': grade, 'score': score, 'checklist': checklist}
 
-    # ------------------------------------------------------------------
-    # Action-matrix tier grading — stage-1 text-confirmed (OTC L4 slide,
-    # Bernd: "this is our action matrix to simplify everything"). Hard
-    # rejection of the "No Action" cell is already done elsewhere; this
-    # method emits the soft-tier grade so position size can scale.
-    # ------------------------------------------------------------------
     @staticmethod
     def action_matrix_grade(
         zone_type: str, location: str, trend: str,
