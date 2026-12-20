@@ -1428,4 +1428,13 @@ def get_cftc_code(symbol: str) -> str:
     # stocks without single-name COT, XRP, etc). Empty -> fetcher returns
     # empty DataFrame -> rules engine treats COT as neutral and bias is
     # derived from Valuation/Seasonality/Location/Trend only.
+    # The automatic TV root lookup can return DXY on TVC metal CFDs.
+    # Resolve only explicit metal aliases. Never fall back to gold on unknowns.
+    for code, aliases in (
+        ('088691', ('TVC:GOLD', 'GOLD', 'GC', 'MGC', 'GC1!', 'MGC1!',
+                    'COMEX:GC1!', 'COMEX_DL:GC1!', 'OANDA:XAUUSD', 'FX:XAUUSD')),
+        ('084691', ('TVC:SILVER', 'SILVER', 'SI', 'SI1!', 'COMEX:SI1!',
+                    'COMEX_DL:SI1!', 'OANDA:XAGUSD', 'FX:XAGUSD'))):
+        if symbol in aliases:
+            return code
     return mapping.get(symbol, '')

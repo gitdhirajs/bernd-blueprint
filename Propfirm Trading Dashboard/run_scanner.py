@@ -11,6 +11,7 @@ import sys
 import os
 import time
 import atexit
+import funding_swing
 import json
 import yaml
 import logging
@@ -68,8 +69,7 @@ _load_secrets_from_bat()
 
 from BP_data_fetcher import DataFetcher, get_cftc_code
 from BP_rules_engine import RulesEngine
-from BP_management import scale_out_unsplittable as BP_scale_out_unsplittable
-from BP_paper_trader import PaperTrader, to_utc, bar_replay_enabled, new_events
+from BP_paper_trader import PaperTrader, to_utc, bar_replay_enabled
 from BP_position_sizer import compute_lots, build_usd_quote_table
 
 # ---------------------------------------------------------------------------
@@ -266,33 +266,11 @@ DASHBOARD_FILE      = SCRIPT_DIR / "dashboard.html"
 
 
 # ---------------------------------------------------------------------------
-# Profiles -- isolate independent paper-trading tracks (Phase 47)
-# ---------------------------------------------------------------------------
-# Each "profile" is one paper-trading track with its OWN config + state files,
-# so two runners never clobber each other's state:
-#
-#   fundingpips (DEFAULT): prop-firm gating ON. Reproduces the ORIGINAL
-#       filenames byte-for-byte (suffix="") so the 4-hourly scan.yml and all
-#       existing .bat / automation are completely unchanged when --profile is
-#       omitted.
-#   allcoins: prop-firm gating OFF, expanded watchlist, take every signal.
-#       Writes *_allcoins.json state + a slim committable signals artifact
-#       (scan_results_allcoins_slim.json) for the TradingView Ideas workflow.
-#
-# The allcoins config is an OVERRIDE layer deep-merged over BP_config.yaml so
-# all the Phase 1-46 methodology settings stay DRY in one place.
-PROFILES = {
-    "fundingpips": {"config": "BP_config.yaml",           "suffix": ""},
-    "allcoins":    {"config": "BP_config_allcoins.yaml",  "suffix": "_allcoins"},
-    # Broad "scan everything" evaluation track (stocks + commodities + softs +
-    # ETFs on top of the base forex/metals/energies/indices/crypto). Gating OFF,
-    # $5k / 1%, take-all -- run locally to evaluate the method across all markets.
-    "allmarkets":  {"config": "BP_config_allmarkets.yaml", "suffix": "_allmarkets"},
-}
-
-PROFILE_NAME   = "fundingpips"
-PROFILE_SUFFIX = ""
-PROFILE_CONFIG = "BP_config.yaml"
+# The retired challenge profiles are intentionally absent.
+PROFILES = {"funding_swing": {"config": "BP_config_funding_swing.yaml", "suffix": "_funding_swing"}}
+PROFILE_NAME = "funding_swing"
+PROFILE_SUFFIX = "_funding_swing"
+PROFILE_CONFIG = "BP_config_funding_swing.yaml"
 
 
 def _deep_merge(base: Dict, ov: Optional[Dict]) -> Dict:
@@ -320,13 +298,15 @@ def _apply_profile() -> None:
     global PROFILE_NAME, PROFILE_SUFFIX, PROFILE_CONFIG
     global SCAN_RESULTS_FILE, SCAN_HISTORY_FILE, PAPER_STATE_FILE, LOCK_FILE
 
-    name = "fundingpips"
+    name = "funding_swing"
     if "--profile" in sys.argv:
         try:
             name = sys.argv[sys.argv.index("--profile") + 1].lower()
         except (IndexError, ValueError):
             print(f"{RED}--profile requires a value ({'|'.join(PROFILES)}){RESET}")
             sys.exit(1)
+    if name != "funding_swing":
+        sys.exit("Dedicated FundingPips Swing release")
     prof = PROFILES.get(name)
     if prof is None:
         print(f"{RED}Unknown profile '{name}'. Choose one of: {list(PROFILES)}{RESET}")
@@ -413,8 +393,7 @@ def _write_slim_artifact(results: Dict) -> None:
 # ===================================================================
 
 # Position fields that hold datetimes (stored as ISO-8601 UTC strings).
-_POSITION_DT_FIELDS = ("entry_time", "close_time", "placed_at", "filled_at", "last_priced_ts",
-                       "partial_time")
+_POSITION_DT_FIELDS = ("entry_time", "close_time", "placed_at", "filled_at", "last_priced_ts")
 
 
 def _position_to_dict(pos) -> Dict:
@@ -627,6 +606,7 @@ def build_indicator_series(
 
     series: Dict = {
         "asset_class":              asset_class,
+        "campus_cot":              [],
         "cot_index":                [],   # normalized 0-100 (3 lines)
         "cot_index_extreme":        [],   # 156-week extreme overlay (3 lines)
         "cot_report":               [],   # raw position counts (signed)
@@ -665,6 +645,13 @@ def build_indicator_series(
                     "commercials": _safe_float(row.get("commercials_index")),
                     "large_specs": _safe_float(row.get("large_specs_index")),
                     "small_specs": _safe_float(row.get("small_specs_index")),
+                })
+                series["campus_cot"].append({
+                    "report_date": date_s,
+                    **{group: {"index_26": _safe_float(row[group+"_campus_index"]),
+                               "chart": _safe_float(row[group+"_campus"]),
+                               "history_ready": bool(row[group+"_history_ready"])}
+                       for group in ("commercials", "large_specs", "small_specs")}
                 })
                 series["cot_index_extreme"].append({
                     "date":        date_s,
@@ -733,6 +720,17 @@ def build_indicator_series(
     except Exception as e:
         logger.warning(f"build seasonality series failed: {e}")
 
+    # Keep daily review plots separate from the strategy’s weekly voting fields.
+    from BP_campus import campus_curve
+    series["campus_daily_seasonality"] = {}
+    if seasonal_df is not None and not seasonal_df.empty:
+        for years in (5, 10, 15):
+            try:
+                curve = campus_curve(seasonal_df, years=years)
+                if curve is not None:
+                    series["campus_daily_seasonality"][str(years)] = curve
+            except (KeyError, ValueError, TypeError) as exc:
+                logger.warning("Daily seasonality unavailable for %s: %s", symbol, exc)
     return series
 
 
@@ -828,7 +826,13 @@ def scan_symbol(
                 constituent_dfs[stock] = s_df
 
     # 4. Fetch seasonality data
-    seasonal_df = fetcher.fetch_seasonality_reference(sym, lookback_years=15)
+    try:
+        seasonal_df = fetcher.fetch_seasonality_reference(sym, lookback_years=15)
+    except Exception as exc:
+        if ac != "forex":
+            raise
+        logger.warning("Optional FX seasonality unavailable for %s: %s", sym, exc)
+        seasonal_df = None
 
     # 5. Run the seven-step process
     signal = engine.run_seven_step_process(
@@ -868,6 +872,37 @@ def scan_symbol(
         engine, ac, ohlcv[htf], cot_df, val_refs, seasonal_df,
         symbol=sym, htf=htf,          # C-50: symbol-level routing must reach the charts
     )
+    # Campus course chart context. Use only completed daily bars and exact
+    # reference tickers. The weekly trade engine still gets its own inputs.
+    from BP_campus import metal_review, completed, weekly_display
+    ind = out["indicators"]
+    if ind["campus_cot"]:
+        import pandas as pd
+        report = pd.Timestamp(ind["campus_cot"][-1]["report_date"])
+        today = pd.Timestamp.now(tz="UTC").date()
+        days = (today - report.date()).days
+        if 0 <= days <= 14:
+            ind["campus_weekly_display"] = weekly_display(cot_df, today)
+        ind["campus_cot_age_days"] = days
+        ind["campus_cot_review_only"] = not (0 <= days <= 14)
+    else:
+        ind["campus_cot_review_only"] = True
+    if sym in ("GC=F", "SI=F") and "1d" in ohlcv:
+        try:
+            other = "SI=F" if sym == "GC=F" else "GC=F"
+            refs = {k: fetcher.fetch_ohlcv(k, interval="1d", period="2y", allow_proxy=False)
+                    for k in ("DX-Y.NYB",other)}
+            ind["campus_daily_valuation"] = metal_review(ohlcv["1d"], refs)
+        except Exception as exc:
+            logger.warning("No Campus daily valuation for %s: %s", sym, exc)
+            ind["campus_daily_valuation"] = {}
+    if ac in ("forex","equity_indices") and htf == "1wk" and not ind["campus_cot_review_only"]:
+        try:
+            cot, _ = engine._indicators_for_class(ac, symbol=sym, htf=htf)
+            ind["campus_divergence_review"] = cot.detect_divergence(
+                cot.calculate(cot_df), completed(ohlcv[htf]), asset_class=ac)
+        except Exception as exc:
+            logger.warning("COT divergence unavailable for %s: %s", sym, exc)
 
     return out
 
@@ -890,7 +925,7 @@ def replay_open_orders(trader: PaperTrader, fetcher: DataFetcher):
     scale as the order levels.
     """
     import math as _m
-    events: Dict[str, List[Dict]] = new_events()
+    events: Dict[str, List[Dict]] = {"fills": [], "closed": [], "cancelled": []}
     last_close: Dict[str, float] = {}
     symbols = trader.open_symbols()
     if not symbols:
@@ -940,21 +975,7 @@ def replay_open_orders(trader: PaperTrader, fetcher: DataFetcher):
     for ev in events["cancelled"]:
         print(f"  {YELLOW}[CANCELLED]{RESET} {ev['symbol']} {ev['direction']} "
               f"{ev.get('order_type', '')} ({ev['close_reason']}) {ev.get('why', '')}")
-    _print_partials(events.get("partials", []))
     return events, last_close
-
-
-def _print_partials(partials: List[Dict]) -> None:
-    """Console lines for scale-out partial closes and runner stop moves."""
-    for ev in partials or []:
-        if ev.get("event") == "partial_close":
-            print(f"  {GREEN}[PARTIAL]{RESET} {ev['symbol']} {ev['direction']} "
-                  f"{(ev.get('fraction') or 0) * 100:.0f}% closed at {ev.get('price')} "
-                  f"(${ev.get('pnl', 0):,.2f}, {ev.get('r_booked', 0):+.2f}R booked); "
-                  f"stop -> breakeven {ev.get('new_stop')} at {ev.get('at', '')}")
-        else:
-            print(f"  {CYAN}[STOP MOVED]{RESET} {ev['symbol']} {ev['direction']} runner stop -> "
-                  f"{ev.get('new_stop')} ({ev.get('new_stop_r', 0):+.0f}R locked) at {ev.get('at', '')}")
 
 
 # ===================================================================
@@ -1017,7 +1038,7 @@ def scan_all_markets(
     # BP_BAR_REPLAY=0 -> the legacy single-bar block after the scan loop.
     # ----------------------------------------------------------------
     _bar_replay = bar_replay_enabled()
-    replay_events: Dict[str, List[Dict]] = new_events()
+    replay_events: Dict[str, List[Dict]] = {"fills": [], "closed": [], "cancelled": []}
     replay_last_close: Dict[str, float] = {}
     if _bar_replay:
         replay_events, replay_last_close = replay_open_orders(trader, fetcher)
@@ -1191,8 +1212,6 @@ def scan_all_markets(
 
     closed_events: List[Dict] = list(replay_events.get("closed", []))
     legacy_fills: List[Dict] = []
-    # Legacy-path scale-out partial closes / runner stop moves (2026-09-28).
-    legacy_events: Dict[str, List[Dict]] = new_events()
     # LEGACY single-bar pricing (BP_BAR_REPLAY=0 only). Under bar replay the
     # carried-over orders/positions were already priced at the top of this
     # function, bar by bar; current_prices is then only the display fallback.
@@ -1224,13 +1243,12 @@ def scan_all_markets(
                       for pid in list(trader.positions)
                       if pid not in restored_position_ids or pid in newly_filled_ids}
         try:
-            closed_events = trader.update_positions(current_prices, events=legacy_events)
+            closed_events = trader.update_positions(current_prices)
         finally:
             trader.positions.update(_set_aside)
         for ev in closed_events:
             print(f"  {MAGENTA}[CLOSED]{RESET} {ev['symbol']} {ev['direction']} "
                   f"PnL=${ev['realized_pnl']:,.2f} ({ev['r_multiple']:+.2f}R)")
-        _print_partials(legacy_events.get("partials", []))
 
     # Display price per symbol for the "Now" column / distance-to-entry: the
     # close of the last REPLAYED 1h bar (the price the trader actually used),
@@ -1300,7 +1318,9 @@ def scan_all_markets(
     _fixed_lot_mode = bool(_risk_cfg.get("fixed_lot_mode", False))
     _fixed_lot_mult = float(_risk_cfg.get("fixed_lot_multiplier", 1.0))
     _max_risk_usd = (_account_size * float(_max_risk_pct) / 100.0) if _max_risk_pct else None
-    for s in signals:
+    hero = config.get("prop_firm", {}).get("model") == "funding_swing"
+    account_snapshot = funding_swing.refresh() if hero else {}
+    for s in ([] if hero else signals):
         ac    = s.get("asset_class", "")
         sname = s.get("display_name") or s.get("symbol", "")
         spec  = dict(specs_class.get(ac, {}))
@@ -1346,11 +1366,6 @@ def scan_all_markets(
             usd_per_point = sz.lots * sz.usd_per_point_per_lot
             s["position_size"] = round(usd_per_point, 6)
             s["risk_amount"]   = sz.risk_usd_actual
-            # scale_out: a lot that cannot be split into order A (+1R TP) and
-            # order B (runner) in 0.01-lot steps is placed as ONE order with its
-            # TP at +1R, and the paper trader manages it that way too.
-            if BP_scale_out_unsplittable(sz.lots, trader.management):
-                s["scale_out_unsplittable"] = True
         except Exception as exc:
             s["lot_size"] = None
             s["sizing_note"] = f"sizing error: {exc}"
@@ -1373,8 +1388,26 @@ def scan_all_markets(
         key=lambda x: float((x.get("qualifier_scores") or {}).get("composite", 0) or 0),
         reverse=True,
     )
+    prior_hero = funding_swing.prior_alerts(STATE_DIR / f"discord_state{PROFILE_SUFFIX}.json") if hero else set()
+    retry_watch = {p.setup_key: p.id for p in trader.positions.values()
+                   if hero and p.status.value == "pending" and p.position_size == 0
+                   and p.setup_key not in prior_hero}
+    # A pending limit or an open trade owns the one HERO slot until it resolves.
     for s in _ranked_signals:
-        if not s.get("lot_size"):
+        if hero:
+            s.update(hero=True, paper_trade_id=None, lot_size=None, risk_amount=0, position_size=0)
+            if s.get("setup_key") in retry_watch and funding_swing.watch_levels(s):
+                s.update(hero_watch=True, paper_trade_id=retry_watch[s["setup_key"]])
+                continue
+            if (trader.positions or auto_traded or not s.get("setup_key")
+                    or s["setup_key"] in prior_hero):
+                continue
+            s["sizing_note"] = funding_swing.size(s, account_snapshot, trader.positions.values())
+            if (not account_snapshot or account_snapshot.get("daily_anchor") is None or
+                    s["sizing_note"]=="Minimum lot exceeds risk or margin") and funding_swing.watch_levels(s):
+                # Zero notional: use paper bar replay for entry/SL/TP, never imply a broker fill.
+                s["hero_watch"] = True
+        if not s.get("lot_size") and not s.get("hero_watch"):
             s["paper_trade_id"] = None
             continue
         _comp = float((s.get("qualifier_scores") or {}).get("composite", 0) or 0)
@@ -1403,7 +1436,7 @@ def scan_all_markets(
         if pos_id:
             auto_traded += 1
             s["paper_trade_id"] = pos_id
-            _tier = "MIN-lot CAUTION" if s.get("sizing_tier") == "caution_min" else "1% TAKE"
+            _tier = "MIN-lot CAUTION" if s.get("sizing_tier") == "caution_min" else ("FP SWING" if hero else "1% TAKE")
             _ot = trader.positions[pos_id].order_type if pos_id in trader.positions else "limit"
             print(f"  {MAGENTA}-> Paper {_ot} order placed ({_tier}): {s.get('display_name')} "
                   f"{s.get('lot_size')} lots ({pos_id}){RESET}")
@@ -1414,6 +1447,9 @@ def scan_all_markets(
 
     # Build the results payload
     account_summary = trader.get_account_summary()
+    if hero:
+        account_summary["funding_swing"] = {k:v for k,v in account_snapshot.items()
+                                        if k not in ("contracts","account_key","busy_symbols")}
     open_positions  = trader.get_open_positions()
     pending_orders  = trader.get_pending_orders()
     trade_history   = trader.get_trade_history(limit=100)
@@ -1447,8 +1483,6 @@ def scan_all_markets(
             po["distance_pct"]  = round(abs(now - entry) / now * 100, 3)
 
     all_fills = list(replay_events.get("fills", [])) + legacy_fills
-    all_partials = (list(replay_events.get("partials", []) or [])
-                    + list(legacy_events.get("partials", []) or []))
 
     results = {
         "scan_time":           scan_start.isoformat(),
@@ -1471,12 +1505,6 @@ def scan_all_markets(
         "fills":               json_safe(all_fills),
         "closed_this_run":     json_safe(closed_events),
         "cancelled_this_run":  json_safe(replay_events.get("cancelled", [])),
-        # 2026-09-28 scale-out: partial closes at +1R and runner stop moves this
-        # run (send_discord posts them; the stop must be moved at the broker).
-        "partials_this_run":   json_safe(all_partials),
-        # The management the paper trader ran under, so the alert text and
-        # charts describe the same thing (BP_management.management_settings).
-        "management":          json_safe(trader.management),
         "pricing_mode":        "bar_replay_1h" if _bar_replay else "legacy_single_bar",
         "ohlcv_cache":         ohlcv_cache,
         "indicators":          indicators_by_symbol,
@@ -1543,21 +1571,6 @@ def save_results(results: Dict) -> None:
                 "close_time":   c.get("close_time"),
             }
             for c in results.get("closed_this_run", []) or []
-        ],
-        "partials": [
-            {
-                "symbol":     p.get("symbol"),
-                "direction":  p.get("direction"),
-                "event":      p.get("event"),
-                "price":      p.get("price"),
-                "fraction":   p.get("fraction"),
-                "pnl":        p.get("pnl"),
-                "r_booked":   p.get("r_booked"),
-                "new_stop":   p.get("new_stop"),
-                "new_stop_r": p.get("new_stop_r"),
-                "at":         p.get("at"),
-            }
-            for p in results.get("partials_this_run", []) or []
         ],
     }
 
@@ -1764,6 +1777,17 @@ def main():
         source = "BP_config.yaml" if config.get("watchlist") else "FULL_WATCHLIST (config empty)"
         logger.info(f"Using watchlist from {source} ({len(watchlist)} symbols)")
 
+    if "--symbols" in sys.argv:
+        # A targeted first pass may only run on a fresh ledger: existing orders
+        # require their full replay data even when checking a different symbol.
+        if PAPER_STATE_FILE.exists():
+            sys.exit("--symbols requires a fresh paper ledger; run the full watchlist.")
+        i = sys.argv.index("--symbols")
+        requested = set(sys.argv[i+1].split(",")) if i+1 < len(sys.argv) else set()
+        watchlist = [w for w in watchlist if w["symbol"] in requested]
+        if not watchlist or {w["symbol"] for w in watchlist} != requested:
+            sys.exit("Unknown or missing --symbols in the profile watchlist.")
+
     # ---- Start the dashboard server FIRST so the user has something to look at
     # while the scan runs. The server runs in a background thread; the new scan
     # results land on disk when scan_all_markets() finishes, and the user can
@@ -1807,8 +1831,7 @@ def main():
     # ---- Send Discord notification (fires immediately, BEFORE the dashboard
     # server blocks the main thread). Only triggers when DISCORD_WEBHOOK_URL
     # is set in the environment. send_discord.py decides whether to @-ping
-    # the user based on whether there are NEW signals; --always-send makes
-    # sure a "no signals" status message still posts each scan. ----
+    # for trade events and when the daily summary is due. ----
     if os.environ.get("DISCORD_WEBHOOK_URL"):
         try:
             import subprocess
@@ -1820,14 +1843,17 @@ def main():
             if STATE_DIR != SCRIPT_DIR:
                 # BP_STATE_DIR run: send_discord must read THIS folder's files.
                 _denv["AZALYST_DATA_DIR"] = str(STATE_DIR)
-            subprocess.run(
-                [sys.executable, str(SCRIPT_DIR / "send_discord.py"), "--always-send"],
+            sent = subprocess.run(
+                [sys.executable, str(SCRIPT_DIR / "send_discord.py")],
                 check=False,
                 cwd=str(SCRIPT_DIR),
                 env=_denv,
             )
+            if sent.returncode:
+                raise SystemExit(sent.returncode)
         except Exception as exc:
-            logger.warning(f"Discord notification failed: {exc}")
+            logger.warning("Discord notification failed: %s", type(exc).__name__)
+            raise SystemExit(1)
 
     print(f"  {DIM}Log file: {LOG_FILE}{RESET}")
     print()

@@ -88,3 +88,17 @@ research/gemini/out/
 # Local archive of untracked clutter (zipped, see _archive_2026-09-15.zip MANIFEST.json)
 _archive_*/
 _archive_*.zip
+
+.hook
+.secrets*
+.env*
+**/*_funding_swing*.json
+**/swing_touches/
+**/reports/
+
+.hook
+.secrets*
+.env*
+**/*_funding_swing*.json
+**/swing_touches/
+**/reports/

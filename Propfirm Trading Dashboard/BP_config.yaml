@@ -1,620 +1,389 @@
-# Blueprint Trading Dashboard Configuration -- Azalyst Propfirm edition
-# ==========================================
-
-# ============================================================
-# FUNDINGPIPS 2-STEP PRO CHALLENGE -- $5,000 account (Phase 1)
-# ============================================================
-# 2026-07-13: switched from 1-Step to 2-Step Pro after the 1-Step account was
-# lost to an unexpected daily-loss breach. Confirmed on fundingpips.com/trading-objectives:
-# 2-Step Pro uses the SAME 3%/6% daily/total loss limits as the old 1-Step, so
-# max_daily_loss_usd/max_total_loss_usd below are UNCHANGED. What changes is the
-# profit target: two phases of 6% each (not one phase of 10%), unlimited time on both.
-#   Account #2015868, MatchTrader. FP dashboard shows INR (~90:1 display
-#   conversion of the USD figures) -- everything here is configured in USD.
-#
-#   Account size ........ $5,000
-#   Max daily loss ...... $150   (3% of 5,000)   -> Rs 13,500 on the FP panel
-#   Max total loss ...... $300   (6% static)     -> Rs 27,000 on the FP panel
-#   Phase 1 target ...... $300   (6%)            -> Rs 27,000 on the FP panel
-#   Phase 2 target ...... $300   (6%, same $ from the new phase-1 balance)
-#   Min trading days .... none stated per-phase (unlimited time)
-#
-# When enabled, the paper trader blocks any trade that would breach the
-# daily or total loss cap at submit time -- exactly what the broker does.
-# Daily window resets at daily_reset_hour_utc (confirm against the
-# "Resets In" countdown on your FP dashboard and adjust if it differs).
-# Profit target is informational only (no enforcement) -- the engine blocks
-# trades on a loss-cap breach, not on profit-target attainment.
-#   Phase 1 (now):     profit_target_pct: 6.0    <-- 2-Step Pro phase-1 target ($300)
-#   Funded (passed):   profit_target_pct: 0.0    (no target)
-# NOTE: after you pass, update account_size + both caps to your funded size.
-# ------------------------------------------------------------
 prop_firm:
   enabled: true
-  account_size: 5000.0
-  max_daily_loss_usd: 150.0      # 3% of 5,000  = FP "Maximum Daily Loss" (Rs 13,500)
-  max_total_loss_usd: 300.0      # 6% static     = FP "Maximum Loss"       (Rs 27,000)
-  profit_target_pct: 6.0         # 2-Step Pro phase-1 target = 6% ($300 / Rs 27,000)
-  daily_reset_hour_utc: 22       # 17:00 NY = 22:00 UTC. Confirm vs FP "Resets In" timer.
-
+  account_size: 5000
+  max_daily_loss_usd: 250
+  max_total_loss_usd: 500
+  profit_target_pct: 8
+  daily_reset_hour_utc: 22
+  model: funding_swing
+  daily_loss_pct: 5
+  minimum_trading_days: 3
+  swap_free: true
+  swing: true
+  phase: 1
 risk:
-  # Used as fallback when prop_firm.enabled is false. When prop_firm is on,
-  # `prop_firm.account_size` overrides account_balance for the paper trader.
-  account_balance: 5000.0
-  risk_per_trade_pct: 1.0          # 1% = $50 risk per trade on $5,000 (user decision 2026-09-27)
-  reduced_risk_pct: 0.5            # Counter-trend & anticipatory: 0.5% = $25 (HAI Module 4)
-  # Hard ceiling per trade. When the 1% budget rounds below the broker's minimum
-  # lot (e.g. gold with a $60 stop: 0.01 lot = $60 = 1.2%), the minimum lot is
-  # taken only while its risk stays <= this; a wider stop is skipped instead.
-  # Before 2026-09-27 such a trade got 0 lots and silently vanished.
-  max_risk_per_trade_pct: 1.5
-  max_daily_loss_pct: 3.0          # 2-Step Pro daily cap (matches prop_firm.max_daily_loss_usd)
-  max_total_loss_pct: 6.0          # 2-Step Pro static total cap (matches prop_firm.max_total_loss_usd)
-  # 2026-07-13: user lost the prior 1-Step account to an unexpected daily-loss
-  # breach. 1%-of-account risk sizing produces a VARIABLE lot size per trade
-  # (wider stop = smaller lot, tighter stop = bigger lot), and several 1%
-  # trades stacking same-day can chew through the 3% daily cap fast. Until a
-  # trade is closed profitably, every signal (TAKE and CAUTION alike) is
-  # forced to the platform's MINIMUM lot (0.01 -- confirmed on FundingPips
-  # MatchTrader across FX/metals/indices/crypto, 2026-07-13) instead of the
-  # risk_per_trade_pct calculation. This caps worst-case single-trade risk at
-  # whatever 0.01 lot's stop-distance works out to (a few dollars), nowhere
-  # near the $150 daily limit.
-  # To size up: bump fixed_lot_multiplier (1 = 0.01 "1 lot", 2 = 0.02 "2 lot",
-  # etc.) only AFTER you've closed at least one trade in profit on this
-  # challenge. Set fixed_lot_mode: false to go back to full 1%-risk sizing.
-  #
-  # 2026-09-27 -- fixed_lot_mode OFF, 1% risk per trade (user decision; a fresh
-  # $5k challenge starts on deploy, together with the execution fixes: 1h bar
-  # replay, no fill at signal time, stop orders for pattern entries). Under the
-  # fixed 0.01 lot the dollar risk depended on the instrument, not on the plan:
-  # the last live history shows NZDUSD risking $4.33 while a BTC order risked
-  # $51.55 at the same "size". Stacking stays capped by the aggregate open-risk
-  # check below: realized-today + open risk + new risk must stay UNDER $150, so
-  # about two unprotected 1% trades can be live at once (three full $50 risks
-  # reach $150 and the third is refused until one is at breakeven or closed),
-  # plus the correlation gate. Single-trade risk is capped at
-  # max_risk_per_trade_pct.
+  account_balance: 5000
+  risk_per_trade_pct: 0.25
+  reduced_risk_pct: 0.125
+  max_risk_per_trade_pct: 0.25
+  max_daily_loss_pct: 5
+  max_total_loss_pct: 10
   fixed_lot_mode: false
   fixed_lot_multiplier: 1.0
-  # Cap removed (user request 2026-07-13): after a week live, max_open_positions=1
-  # meant a single position occupied the only slot for 6 days and blocked every
-  # other signal, producing zero track record. Raised to effectively unlimited so
-  # every qualifying signal (>= alerts.min_composite_to_alert) gets paper-traded.
-  # NOTE (2026-07-27 audit correction): the comment below previously claimed the
-  # aggregate-open-risk check was "the REAL safety cap" -- that was only true for
-  # orders that fill immediately. Since Phase 44 (2026-06-19) made nearly every
-  # signal start as a PENDING limit order, and check_pending_fills() promoted
-  # PENDING -> ACTIVE with ZERO re-check of this cap or of correlation, the
-  # account had accumulated 22 concurrently open positions (8 of them long-EUR/
-  # short-USD simultaneously) by 2026-07-27, none of it caught by this gate.
-  # Fixed: check_pending_fills() now re-validates max_open_positions + the loss
-  # budget + correlation at the moment a pending order actually fills, and
-  # correlation is also checked at submit time (see correlation_check_enabled
-  # below). The aggregate-open-risk check IS still real protection now that
-  # it's actually applied at both submit AND fill time:
-  #   (realized_today_loss + sum of open-position risk + this trade's risk)
-  #   >= max_daily_loss_usd ($150)
-  max_open_positions: 20
-  # Correlation-aware exposure cap (Rule #12: "ALWAYS use uncorrelated positions
-  # -- max 2-3"). RulesEngine.is_correlated_to_open() (HAI 1:19:29 + Funded
-  # 0:16:46) existed since 2026-05-24 but was never called from anywhere --
-  # confirmed dead code during the 2026-07-27 audit. Now wired into
-  # BP_paper_trader.submit_signal() (both pending + immediate paths) and
-  # re-checked in check_pending_fills() at fill time. Set false to disable.
-  # Groups themselves are RulesEngine.DEFAULT_CORRELATED_GROUPS unless a
-  # `correlated_groups:` list is added at the top level of this file.
+  max_open_positions: 1
   correlation_check_enabled: true
-  # Resting PENDING limit orders used to sit forever (TradeStatus.CANCELLED was
-  # defined but never assigned anywhere -- found live sitting 8-12 days stale on
-  # 2026-07-27). Max age in calendar days before an unfilled order expires.
-  # Flat number applies to every income_strategy; or a per-strategy dict:
-  #   pending_order_max_age_days: {weekly: 14, daily: 5, monthly: 30, intraday: 2}
-  pending_order_max_age_days: {weekly: 14, daily: 5, monthly: 30, intraday: 2}
-
-# ============================================================
-# ALERTS -- Discord signal quality filter + skip/take verdict
-# ============================================================
-# 2026-08-14: user wants NO scoring-based gate at all -- every signal the
-# scanner produces is shown, @pinged, and paper-traded as [TAKE], regardless
-# of composite score. Both bars set to 0.0 so nothing is ever hidden,
-# downgraded, or skipped. The composite number is still computed and shown
-# on each signal as an FYI stat, but it no longer filters anything.
-# Env override: AZALYST_MIN_COMPOSITE
-# ------------------------------------------------------------
+  pending_order_max_age_days:
+    weekly: 14
+    daily: 5
+    monthly: 30
+    intraday: 2
 alerts:
   min_composite_to_post: 0.0
   min_composite_to_alert: 0.0
-
-# ============================================================
-# INSTRUMENT SPECS -- used to turn a $ risk into a MatchTrader LOT SIZE
-# ============================================================
-# The alert must tell you the exact volume to type into FundingPips. That
-# conversion needs each instrument's contract size:
-#
-#   lots = risk_usd / (stop_distance * usd_value_per_point_per_lot)
-#
-# FOREX is broker-INDEPENDENT: 1 lot = 100,000 base units and the per-point
-# USD value is derived from the live rate, so those specs are `verified: true`.
-#
-# Everything else (metals, indices, energies, crypto) has a broker-specific
-# contract size. The values below are the COMMON MatchTrader defaults but are
-# flagged `verified: false` -- the alert prints a "CONFIRM on ticket" note for
-# them. To verify: open the order ticket on FundingPips, read the contract
-# size for that symbol, set it here, and flip `verified: true`.
-# ------------------------------------------------------------
 instrument_specs:
-  # Values below are standard MatchTrader / CFD contract units (FundingPips runs
-  # on MatchTrader). FundingPips' live spec page blocks automated reads, so the
-  # STANDARDIZED full-lot commodity/crypto units (100 oz gold, 5000 oz silver,
-  # 1000 bbl oil, 1 coin crypto) and the standard $1-per-point US index are set
-  # verified:true. Broker-VARIABLE ones -- copper, natgas, refined products, and
-  # all NON-USD indices (point value is in the index's LOCAL currency and needs
-  # live FX conversion the sizer does not apply) -- stay verified:false so the
-  # alert keeps its "confirm on ticket" note. Every alert ALSO prints "set
-  # platform Risk Mode = 1%"; THAT is the authoritative sizing -- these values
-  # are only a cross-check. Confirm metals + indices on one MatchTrader ticket.
   defaults_by_class:
-    forex:           { contract_size: 100000, min_lot: 0.01, lot_step: 0.01, verified: true }
-    precious_metals: { contract_size: 100,    min_lot: 0.01, lot_step: 0.01, verified: true }   # gold/platinum/palladium: 100 oz/lot
-    energies:        { contract_size: 1000,   min_lot: 0.01, lot_step: 0.01, verified: false }  # WTI/Brent overridden below; natgas/refined vary
-    equity_indices:  { contract_size: 1, point_value_per_lot: 1, min_lot: 0.1, lot_step: 0.1, verified: false }  # US overridden below; non-USD stay unverified (FX)
-    commodities:     { contract_size: 1, point_value_per_lot: 1, min_lot: 0.01, lot_step: 0.01, verified: false }
-    crypto:          { contract_size: 1, min_lot: 0.01, lot_step: 0.01, verified: true }   # 1 coin/lot ($1 move = $1/lot)
-    equities:        { contract_size: 1, min_lot: 1, lot_step: 1, verified: true }
-    interest_rates:  { contract_size: 1, point_value_per_lot: 1, min_lot: 0.1, lot_step: 0.1, verified: false }
-  # Per-symbol overrides keyed by the broker `name` from the watchlist.
+    forex:
+      contract_size: 100000
+      min_lot: 0.01
+      lot_step: 0.01
+      verified: true
+    precious_metals:
+      contract_size: 100
+      min_lot: 0.01
+      lot_step: 0.01
+      verified: true
+    energies:
+      contract_size: 1000
+      min_lot: 0.01
+      lot_step: 0.01
+      verified: false
+    equity_indices:
+      contract_size: 1
+      point_value_per_lot: 1
+      min_lot: 0.1
+      lot_step: 0.1
+      verified: false
+    commodities:
+      contract_size: 1
+      point_value_per_lot: 1
+      min_lot: 0.01
+      lot_step: 0.01
+      verified: false
+    crypto:
+      contract_size: 1
+      min_lot: 0.01
+      lot_step: 0.01
+      verified: true
+    equities:
+      contract_size: 1
+      min_lot: 1
+      lot_step: 1
+      verified: true
+    interest_rates:
+      contract_size: 1
+      point_value_per_lot: 1
+      min_lot: 0.1
+      lot_step: 0.1
+      verified: false
   overrides:
-    # -- Precious metals (standard full-lot ounce units) --
-    "XAGUSD (Silver)":     { contract_size: 5000, verified: true }    # 5000 oz/lot ($1 move = $5000/lot)
-    "XCUUSD (Copper)":     { contract_size: 1000, verified: false }   # unit varies by broker -- confirm on ticket
-    # -- Energies -- WTI/Brent are 1000 bbl/lot; natgas + refined products vary --
-    "USOIL (WTI Crude)":   { contract_size: 1000, point_value_per_lot: 1000, verified: true }   # 1000 bbl/lot
-    "UKOIL (Brent Crude)": { contract_size: 1000, point_value_per_lot: 1000, verified: true }   # 1000 bbl/lot
-    "NATGAS (Natural Gas)":  { verified: false }   # 1 lot ~10,000 MMBtu on MatchTrader -- confirm on ticket
-    "HEATOIL (Heating Oil)": { verified: false }   # priced $/gal, ~42,000 gal/lot -- confirm on ticket
-    "GASOLINE (RBOB)":       { verified: false }   # priced $/gal, ~42,000 gal/lot -- confirm on ticket
-    # -- US equity indices: MT5/MatchTrader standard = $1 per index point per lot.
-    #    Keys MUST match the watchlist `name` EXACTLY. MT5-SIM1 live symbols
-    #    (confirmed 2026-07-14): SPX500 / NDX100 / DJI30 (US500/US100/US30 do
-    #    NOT exist on MT5). --
-    "SPX500 (S&P 500)":    { point_value_per_lot: 1, verified: true }
-    "NDX100 (Nasdaq 100)": { point_value_per_lot: 1, verified: true }
-    "DJI30 (Dow Jones)":   { point_value_per_lot: 1, verified: true }
-    "US2000 (Russell)":    { point_value_per_lot: 1, verified: true }
-    # -- Non-USD indices (GER40/UK100/JP225/AUS200/HK50/FRA40/ESP35/EU50/SUI30):
-    #    left on the class default (verified:false) -- point value is in the
-    #    index's local currency; confirm + apply the FX conversion on the ticket.
-
-# ============================================================
-# STRATEGY -- which income-strategy timeframe(s) to scan
-# ============================================================
-# - active_strategy:   global default when a watchlist entry has no
-#                      `strategies` field. The legacy single-pass mode.
-# - default_strategies: list of strategies to scan PER SYMBOL when the
-#                       entry has no override. Each name maps to an
-#                       (HTF, LTF) pair via STRATEGY_TIMEFRAMES in
-#                       run_scanner.py. For the FundingPips monthly
-#                       competition we want BOTH 'weekly' (htf=1wk, ltf=1d)
-#                       and 'daily' (htf=1d, ltf=60m) so we catch big
-#                       swings AND short-hold daily setups.
-# - Per-watchlist `strategies: [...]` field overrides this default.
-#   Crypto entries are pinned to ['daily'] only -- weekly bars on crypto
-#   are too few/volatile to be meaningful per the methodology audit.
-# ------------------------------------------------------------
-# ---------------------------------------------------------------------------
-# rules — decision-layer switches (added 2026-08-21, FTW audit C-58/C-61/C-67)
-# ---------------------------------------------------------------------------
+    XAGUSD (Silver):
+      contract_size: 5000
+      verified: true
+    XCUUSD (Copper):
+      contract_size: 1000
+      verified: false
+    USOIL (WTI Crude):
+      contract_size: 1000
+      point_value_per_lot: 1000
+      verified: true
+    UKOIL (Brent Crude):
+      contract_size: 1000
+      point_value_per_lot: 1000
+      verified: true
+    NATGAS (Natural Gas):
+      verified: false
+    HEATOIL (Heating Oil):
+      verified: false
+    GASOLINE (RBOB):
+      verified: false
+    SPX500 (S&P 500):
+      point_value_per_lot: 1
+      verified: true
+    NDX100 (Nasdaq 100):
+      point_value_per_lot: 1
+      verified: true
+    DJI30 (Dow Jones):
+      point_value_per_lot: 1
+      verified: true
+    US2000 (Russell):
+      point_value_per_lot: 1
+      verified: true
 rules:
-  # C-58: the Phase-39 ZONE-ARRIVAL rule is asymmetric — the bullish branch has no
-  # COT guard at all, while the bearish branch is guarded for forex only. Result:
-  # Location alone could fire a long while our own COT read bearish.
-  #
-  # ENABLED 2026-08-21 on four independent measurements:
-  #   Bernd lecture set, REVIEWED labels (n=75): OPPOSITE 6 (8%) -> 4 (5%),
-  #                                              MATCH unchanged at 37 (49%)
-  #   Bernd lecture set, original labels (n=85): OPPOSITE 12 -> 10, MATCH unchanged
-  #   goldtest OOS suite (n=71):                 0 cases changed — NO regression
-  #                                              (this is the check the Phase 37/40
-  #                                              comment warned COT-widening had failed)
-  #   non-Bernd signal rows (n=23):              0 cases changed
-  # It converts exactly the two NG=F rows (2024-02-11, 2024-02-19) from
-  # wrong-direction to 'hold'. On both, our own trend read 'downtrend' AND our own
-  # COT read 'bearish' — agreeing with him — and zone-arrival fired bullish anyway.
-  # Revert: set to false, or `git checkout -- BP_config.yaml`. Backup:
-  # BP_config.yaml.bak-2026-08-21
   cot_blocks_zone_arrival: true
-
-  # C-61 -> C-76: DROPPED on 2026-08-21, then ENABLED the same day when the TARGET
-  # changed. Both decisions were correct against the goal they were measured on.
-  #
-  # Dropped when the goal was "match BERND": its only benefit came from 2024 Funded
-  # Trader Signals rows, which C-60 proved are Clemens Winkler's trades, and on
-  # Bernd's own index calls it costs one correct call (RTY=F 2023-06-03), fixing none.
-  #
-  # ENABLED when the goal became "match ALL THREE OTC traders" (Bernd + Jan
-  # Skorupinski + Clemens Winkler) -- they run the same method and the same indicator
-  # pack, so a correct implementation should agree with all three. Measured on the
-  # 118-row combined ground truth:
-  #    shipped   MATCH 58 (49%)  OPPOSITE 12 | Bernd 44/95  Jan 12/16  Clemens 2/7
-  #    this flag MATCH 60 (51%)  OPPOSITE  9 | Bernd 43/95  Jan 12/16  Clemens 5/7
-  # Converts three wrong-direction equity-index calls (NQ=F 2024-02-14,
-  # YM=F 2024-01-03, YM=F 2024-02-14) into matches, costing one Bernd MATCH which
-  # becomes a hold. Opposites lose money; holds do not.
-  # Revert: set false, or restore BP_config.yaml.bak2-2026-08-21
   xcat_skip_equity_indices: true
-
-  # C-72: the Phase 42 Fix-2 block prevented ANY bearish equity-index verdict during
-  # pre-election years (all of 2023). Its stated premise -- "Bernd NEVER takes
-  # equity-index short positions, 0 such calls in 160 goldtest" -- was absence of
-  # evidence from a corpus with 14 chapters never read. Mining four of them produced
-  # three 2023 index shorts in his own words, the clearest being YM=F 2023-09-16:
-  # "we are moving from that supply area where price was at least overvalued ... head
-  # and shoulders ... this is really falling apart. And I think it will fall apart."
-  #
-  # Natural experiment (same class, same detector, six months apart):
-  #     blocked 2023 index shorts  -> 0/3 correct
-  #     unblocked 2024 index shorts-> 2/2 correct
-  #
-  # ENABLED 2026-08-21 on explicit user approval. Measured:
-  #   combined 118-row set : MATCH 60 -> 62 (53%), OPPOSITE 9, shorts 5/32 -> 7/32
-  #   Bernd 95-row set     : +2 MATCH, 0 new opposites
-  #   goldtest OOS back-to-back (noise floor 0, see C-74):
-  #        bias_match 40 -> 40  (ZERO trade-level changes)
-  #        bias_only  41 -> 40  (one Stage-1 view, ES=F 2023-04-24, on a date Bernd
-  #                              was neutral; no trade fired under either setting)
-  # Revert: set false, or restore BP_config.yaml.bak3-2026-08-21
   allow_prelection_index_shorts: true
-
-  # C-83: let a MODERATE bearish COT propose the short, instead of deriving every
-  # direction from location. Grounded in what the traders themselves cite -- their
-  # SHORTS name COT 42% of the time while their LONGS name valuation (39%) and zone
-  # (37%). Measured as predictors of their direction on the 133-row all-trader set:
-  #     our_cot      bullish 26/27 (96%)   bearish 16/27 (59%)
-  #     our_location bullish 43/51 (84%)   bearish 16/50 (32%)
-  # The reliable signature is the MODERATE reading, not the extreme -- a 156-week COT
-  # extreme predicts their direction only 5/14 (36%), because commercials are hedgers
-  # and are early at extremes:
-  #     cot=bearish + strength=normal + val!=bullish  ->  10/11 (91%)
-  # This signature also BYPASSES the per-class short suppressions (PM, equity index),
-  # which is the point: gold was being held by Phase 42 Fix-1. Note this does NOT
-  # reopen C-79 -- unblocking PM shorts wholesale cost +6 wrong-direction calls, while
-  # gating the bypass behind a 91%-accurate signature costs zero.
-  #
-  # MEASURED:
-  #   133-row all-trader set : MATCH 73 -> 77 (58%), shorts 7/33 -> 11/33 (21% -> 33%)
-  #                            4 rows changed, ALL gains, 0 losses, 0 new opposites,
-  #                            longs untouched at 66/100
-  #   goldtest OOS back-to-back (noise floor 0, C-74):
-  #                            bias_match 40 -> 40  (ZERO trade-level changes)
-  #                            bias_only  40 -> 38  (4 rows; 1 is a GAIN where the
-  #                            goldtest itself labels USDCHF short, and 3 are
-  #                            GROUND-TRUTH CONFLICTS where the goldtest says neutral
-  #                            and the transcript-sourced label says bearish -- see
-  #                            C-85. Not a code regression.)
-  # Revert: set false, or restore BP_config.yaml.bak4-2026-08-21
   cot_proposes_short: true
-
-active_strategy: "weekly"
-default_strategies: ["weekly", "daily"]
-
+active_strategy: weekly
+default_strategies:
+- weekly
+- daily
 watchlist:
-  # ============================================================
-  # FUNDINGPIPS-TRADABLE WATCHLIST (Phase 6 expanded, 2026-05-01)
-  # ~60 symbols covering FP's ~48 instruments + 8 mega-caps required by methodology.
-  # ============================================================
-  # `symbol`     -- yfinance ticker for OHLCV charts
-  # `name`       -- broker symbol shown on the dashboard
-  # `asset_class` -- drives indicator settings (COT lookback, Valuation refs, etc.)
-  # `cot_symbol` -- optional override for COT lookup when OHLCV ticker is a
-  #                 spot/CFD that has no direct CFTC report. Defaults to `symbol`.
-  # ------------------------------------------------------------
-
-  # ── FOREX MAJORS — USD on right (direct COT mapping) ──────────
-  - { symbol: "EURUSD=X", name: "EURUSD", asset_class: "forex", cot_symbol: "6E=F" }
-  - { symbol: "GBPUSD=X", name: "GBPUSD", asset_class: "forex", cot_symbol: "6B=F" }
-  - { symbol: "AUDUSD=X", name: "AUDUSD", asset_class: "forex", cot_symbol: "6A=F" }
-  - { symbol: "NZDUSD=X", name: "NZDUSD", asset_class: "forex", cot_symbol: "6N=F" }
-
-  # ── FOREX MAJORS — USD on left (inverted; rules engine flips via DXY) ──
-  - { symbol: "USDJPY=X", name: "USDJPY", asset_class: "forex", cot_symbol: "6J=F" }
-  - { symbol: "USDCAD=X", name: "USDCAD", asset_class: "forex", cot_symbol: "6C=F" }
-  - { symbol: "USDCHF=X", name: "USDCHF", asset_class: "forex", cot_symbol: "6S=F" }
-
-  # ── FOREX CROSSES (EUR/GBP/AUD/JPY/CHF/NZD/CAD groups) ───────
-  - { symbol: "EURGBP=X", name: "EURGBP", asset_class: "forex" }
-  - { symbol: "EURJPY=X", name: "EURJPY", asset_class: "forex" }
-  - { symbol: "EURAUD=X", name: "EURAUD", asset_class: "forex" }
-  - { symbol: "EURCAD=X", name: "EURCAD", asset_class: "forex" }
-  - { symbol: "EURCHF=X", name: "EURCHF", asset_class: "forex" }
-  - { symbol: "EURNZD=X", name: "EURNZD", asset_class: "forex" }
-  - { symbol: "GBPJPY=X", name: "GBPJPY", asset_class: "forex" }
-  - { symbol: "GBPAUD=X", name: "GBPAUD", asset_class: "forex" }
-  - { symbol: "GBPCAD=X", name: "GBPCAD", asset_class: "forex" }
-  - { symbol: "GBPCHF=X", name: "GBPCHF", asset_class: "forex" }
-  - { symbol: "GBPNZD=X", name: "GBPNZD", asset_class: "forex" }
-  - { symbol: "AUDJPY=X", name: "AUDJPY", asset_class: "forex" }
-  - { symbol: "AUDCAD=X", name: "AUDCAD", asset_class: "forex" }
-  - { symbol: "AUDCHF=X", name: "AUDCHF", asset_class: "forex" }
-  - { symbol: "AUDNZD=X", name: "AUDNZD", asset_class: "forex" }
-  - { symbol: "NZDJPY=X", name: "NZDJPY", asset_class: "forex" }
-  - { symbol: "NZDCAD=X", name: "NZDCAD", asset_class: "forex" }
-  - { symbol: "NZDCHF=X", name: "NZDCHF", asset_class: "forex" }
-  - { symbol: "CADJPY=X", name: "CADJPY", asset_class: "forex" }
-  - { symbol: "CADCHF=X", name: "CADCHF", asset_class: "forex" }
-  - { symbol: "CHFJPY=X", name: "CHFJPY", asset_class: "forex" }
-
-  # ── FOREX EXOTICS -- REMOVED 2026-07-14. On MT5-SIM1 (the platform the live
-  # challenge now runs on, account 20365305) USDMXN / USDCNH / EURSEK all return
-  # "No symbols found" -- NOT tradable there, so an alert on any of them could
-  # not be placed. (They existed on MatchTrader; MT5 does not list them.) If you
-  # ever move back to MatchTrader, re-add: USDMXN=X, USDCNH=X, EURSEK=X.
-
-  # ── PRECIOUS METALS -- FP MatchTrader Metals category = XAUUSD + XAGUSD
-  # only (confirmed 2026-07-13). Copper/Platinum/Palladium removed from the
-  # tradable watchlist -- not offered on this platform.
-  - { symbol: "GC=F", name: "XAUUSD (Gold)",       asset_class: "precious_metals" }
-  - { symbol: "SI=F", name: "XAGUSD (Silver)",     asset_class: "precious_metals" }
-
-  # ── ENERGIES -- FP MatchTrader Energies category = USOIL + UKOIL only
-  # (confirmed 2026-07-13). Nat gas / heating oil / RBOB gasoline removed --
-  # not offered on this platform.
-  - { symbol: "CL=F", name: "USOIL (WTI Crude)",    asset_class: "energies" }
-  - { symbol: "BZ=F", name: "UKOIL (Brent Crude)",  asset_class: "energies" }
-
-  # ── EQUITY INDICES -- MT5-SIM1 Indices (confirmed 2026-07-14 via live symbol
-  # search): SPX500, NDX100, DJI30, GER40, FTSE100, JP225, STX50 (7 total).
-  # `name` = the EXACT MT5 symbol so the alert shows what you type on the ticket.
-  # yfinance `symbol` is unchanged. NOTE: US500/US100/US30/UK100/EU50 (the old
-  # MatchTrader labels) do NOT exist on MT5 -> renamed to SPX500/NDX100/DJI30/
-  # FTSE100/STX50. Russell/ASX/HangSeng/CAC/IBEX/SMI not offered.
-  - { symbol: "ES=F",      name: "SPX500 (S&P 500)",      asset_class: "equity_indices" }
-  - { symbol: "NQ=F",      name: "NDX100 (Nasdaq 100)",   asset_class: "equity_indices" }
-  - { symbol: "YM=F",      name: "DJI30 (Dow Jones)",     asset_class: "equity_indices" }
-  - { symbol: "^GDAXI",    name: "GER40 (DAX)",           asset_class: "equity_indices" }
-  - { symbol: "^FTSE",     name: "FTSE100 (FTSE)",        asset_class: "equity_indices" }
-  - { symbol: "^N225",     name: "JP225 (Nikkei)",        asset_class: "equity_indices" }
-  - { symbol: "^STOXX50E", name: "STX50 (Euro Stoxx)",    asset_class: "equity_indices" }
-
-  # ── CRYPTO -- MT5-SIM1 Crypto = BTCUSD, ETHUSD only (confirmed 2026-07-14
-  # live: XRP and RIPPLE both return "No symbols found" -- NOT on MT5, removed).
-  # LTC/BCH/ADA/SOL/DOT/LINK/AVAX/DOGE also not offered.
-  - { symbol: "BTC-USD",  name: "BTCUSD",  asset_class: "crypto", cot_symbol: "BTC=F", strategies: ["daily"] }
-  - { symbol: "ETH-USD",  name: "ETHUSD",  asset_class: "crypto", cot_symbol: "ETH=F", strategies: ["daily"] }
-
+- symbol: EURUSD=X
+  name: EURUSD
+  asset_class: forex
+  cot_symbol: 6E=F
+- symbol: GBPUSD=X
+  name: GBPUSD
+  asset_class: forex
+  cot_symbol: 6B=F
+- symbol: AUDUSD=X
+  name: AUDUSD
+  asset_class: forex
+  cot_symbol: 6A=F
+- symbol: NZDUSD=X
+  name: NZDUSD
+  asset_class: forex
+  cot_symbol: 6N=F
+- symbol: USDJPY=X
+  name: USDJPY
+  asset_class: forex
+  cot_symbol: 6J=F
+- symbol: USDCAD=X
+  name: USDCAD
+  asset_class: forex
+  cot_symbol: 6C=F
+- symbol: USDCHF=X
+  name: USDCHF
+  asset_class: forex
+  cot_symbol: 6S=F
+- symbol: EURGBP=X
+  name: EURGBP
+  asset_class: forex
+- symbol: EURJPY=X
+  name: EURJPY
+  asset_class: forex
+- symbol: EURAUD=X
+  name: EURAUD
+  asset_class: forex
+- symbol: EURCAD=X
+  name: EURCAD
+  asset_class: forex
+- symbol: EURCHF=X
+  name: EURCHF
+  asset_class: forex
+- symbol: EURNZD=X
+  name: EURNZD
+  asset_class: forex
+- symbol: GBPJPY=X
+  name: GBPJPY
+  asset_class: forex
+- symbol: GBPAUD=X
+  name: GBPAUD
+  asset_class: forex
+- symbol: GBPCAD=X
+  name: GBPCAD
+  asset_class: forex
+- symbol: GBPCHF=X
+  name: GBPCHF
+  asset_class: forex
+- symbol: GBPNZD=X
+  name: GBPNZD
+  asset_class: forex
+- symbol: AUDJPY=X
+  name: AUDJPY
+  asset_class: forex
+- symbol: AUDCAD=X
+  name: AUDCAD
+  asset_class: forex
+- symbol: AUDCHF=X
+  name: AUDCHF
+  asset_class: forex
+- symbol: AUDNZD=X
+  name: AUDNZD
+  asset_class: forex
+- symbol: NZDJPY=X
+  name: NZDJPY
+  asset_class: forex
+- symbol: NZDCAD=X
+  name: NZDCAD
+  asset_class: forex
+- symbol: NZDCHF=X
+  name: NZDCHF
+  asset_class: forex
+- symbol: CADJPY=X
+  name: CADJPY
+  asset_class: forex
+- symbol: CADCHF=X
+  name: CADCHF
+  asset_class: forex
+- symbol: CHFJPY=X
+  name: CHFJPY
+  asset_class: forex
+- symbol: GC=F
+  name: XAUUSD (Gold)
+  asset_class: precious_metals
+- symbol: SI=F
+  name: XAGUSD (Silver)
+  asset_class: precious_metals
+- symbol: CL=F
+  name: USOIL (WTI Crude)
+  asset_class: energies
+- symbol: BZ=F
+  name: UKOIL (Brent Crude)
+  asset_class: energies
+- symbol: ES=F
+  name: SPX500 (S&P 500)
+  asset_class: equity_indices
+- symbol: NQ=F
+  name: NDX100 (Nasdaq 100)
+  asset_class: equity_indices
+- symbol: YM=F
+  name: DJI30 (Dow Jones)
+  asset_class: equity_indices
+- symbol: ^GDAXI
+  name: GER40 (DAX)
+  asset_class: equity_indices
+- symbol: ^FTSE
+  name: FTSE100 (FTSE)
+  asset_class: equity_indices
+- symbol: ^N225
+  name: JP225 (Nikkei)
+  asset_class: equity_indices
+- symbol: ^STOXX50E
+  name: STX50 (Euro Stoxx)
+  asset_class: equity_indices
+- symbol: BTC-USD
+  name: BTCUSD
+  asset_class: crypto
+  cot_symbol: BTC=F
+  strategies:
+  - daily
+- symbol: ETH-USD
+  name: ETHUSD
+  asset_class: crypto
+  cot_symbol: ETH=F
+  strategies:
+  - daily
 zone_detection:
   leg_in_min_candles: 3
-  base_max_candles: 5  # Phase 41 S4-01: OTC M2L6 canonical cheat sheet says "Approx. 1-5 candles"
+  base_max_candles: 5
   base_min_candles: 1
   leg_out_body_multiplier: 2.0
-  base_wick_max_pct: 0.50
+  base_wick_max_pct: 0.5
   profit_margin_min_ratio: 3.0
-
 qualifier_weights:
-  departure: 0.30
-  base_duration: 0.10
+  departure: 0.3
+  base_duration: 0.1
   freshness: 0.15
   originality: 0.15
-  profit_margin: 0.10
-  arrival: 0.10
-  level_on_top: 0.10
-
+  profit_margin: 0.1
+  arrival: 0.1
+  level_on_top: 0.1
 patterns:
   hammer:
-    body_max_pct: 0.30
+    body_max_pct: 0.3
     lower_wick_min_mult: 2.0
-    upper_wick_max_pct: 0.20    # Loosened from 0.10 -- Bernd doesn't enforce a hard cap
+    upper_wick_max_pct: 0.2
   bullish_engulfing:
     body_engulf_required: true
   shooting_star:
-    body_max_pct: 0.30
+    body_max_pct: 0.3
     upper_wick_min_mult: 2.0
-    lower_wick_max_pct: 0.20
+    lower_wick_max_pct: 0.2
   hanging_man:
-    body_max_pct: 0.30
+    body_max_pct: 0.3
     lower_wick_min_mult: 2.0
-    upper_wick_max_pct: 0.20
-
+    upper_wick_max_pct: 0.2
 stop_loss:
   fibonacci_extension_pct: 33.0
-  # Trade management. Read by BP_management.management_settings() -- the paper
-  # trader, the Discord text and the charts all use that one reader.
-  #
-  # scale_out (user decision 2026-09-28, verbatim: "when 1r reach close 50%
-  #   move to breakeven n then let 50% run till possible"):
-  #   at +scale_out_at_r (1R of the PLANNED risk |entry - stop|, from the
-  #   planned entry) close scale_out_fraction (50%) of the original size and
-  #   move the stop to breakeven (the fill price) from the next bar. The runner
-  #   then trails in whole-R steps (runner_trail: r_steps): peak +2R -> stop
-  #   +1R, +3R -> +2R, ... and exits only on its stop, or at runner_target_r
-  #   when set (null = no cap, "run till possible"). runner_trail: none = the
-  #   runner rides at breakeven. A 50% at +1R + runner stopped at breakeven
-  #   books +0.50R (a win).
-  # fixed (2026-09-27): set-and-forget. The stop never moves and the whole
-  #   position closes at take_profit_target (2 = T2 = 2R). REVERT to this with
-  #   `management: fixed` (config only). Do NOT revert the scale-out CODE while
-  #   an open position has a booked partial (booked_pnl > 0): older code books
-  #   the partial a second time. Run research/unbook_partials.py first.
-  # An unknown `management` value or nonsense scale_out numbers (fraction or
-  #   at_r <= 0, fraction > 1, runner_target_r <= scale_out_at_r) fall back to
-  #   `fixed` with an ERROR in the log and a [!] CONFIG line in the Discord footer.
-  # ladder (pre-2026-09-27): breakeven (settings below), 50% at T2, trail, T3.
-  management: scale_out
-  scale_out_at_r: 1.0          # scale_out: partial trigger in R from the planned entry
-  scale_out_fraction: 0.5      # scale_out: fraction of the ORIGINAL size closed at the trigger
-  runner_trail: r_steps        # scale_out: r_steps | none
-  runner_target_r: null        # scale_out: optional hard runner take-profit in R; null = no cap
-  # scale_out: does a de-risked runner (50% off, stop at/beyond breakeven)
-  # still count toward risk.max_open_positions and as a correlation peer?
-  # true (default, unchanged) = yes, e.g. a EURUSD runner blocks GBPUSD until it
-  # closes. false = a runner no longer blocks new entries. USER DECISION PENDING.
-  runner_blocks_new_entries: true
-  take_profit_target: 2        # fixed only: the one take-profit (T2 = 2R)
-  breakeven_at_r: 1.0                # ladder only: BE at T1 (textbook)
-  breakeven_at_half_target: false    # ladder only: BE at half-way to T1 (Bernd's live)
+  management: fixed
+  take_profit_target: 2
+  breakeven_at_r: 1.0
+  breakeven_at_half_target: false
   partial_take_r: 2.0
   full_take_r: 3.0
-
-# ============================================================
-# ENTRY DISTANCE GATE -- Phase 46 (2026-06-23)
-# ============================================================
-# Phase 44 removed the in_zone gate so the engine fires E1 PENDING limit
-# orders at zone proximal even when price is not yet there. Without a cap
-# the live scanner flagged historical zones 30-60% away from current price
-# (Silver entry 23.76 while spot 62.37, BTC entry 42k while spot 62k, etc.)
-# Bernd places limit orders for zones price is approaching, not zones that
-# are years away. We re-introduce a distance cap measured in R-multiples
-# of the stop distance (= zone height + Fib extension), so the cap scales
-# with each asset's volatility automatically.
-#
-#   pending signal allowed if  |close - entry| / |stop - entry|  <=  max_r
-#
-# Tuning rationale per income strategy (HTF bar size determines arrival window):
-#   weekly  (HTF=1wk): allow up to 3R -- price often takes weeks to arrive
-#   daily   (HTF=1d):  allow up to 2R -- shorter window, tighter cap
-#   monthly (HTF=1mo): allow up to 5R -- multi-month positions, wider zones
-#   intraday(HTF=60m): allow up to 1.5R -- entries must be very close
-# default_max_r is used when income_strategy is missing.
-# ------------------------------------------------------------
 entry_distance:
-  # Primary cap: R-multiples of the stop distance (scales with volatility).
   default_max_r: 3.0
   max_r_to_entry_pending:
-    weekly:   3.0
-    daily:    2.0
-    monthly:  5.0
+    weekly: 3.0
+    daily: 2.0
+    monthly: 5.0
     intraday: 1.5
-  # Secondary cap: raw % distance from current price to entry. Catches the
-  # WIDE-zone blind spot of the R cap -- e.g. an equity weekly demand zone so
-  # wide that price sitting 23% away is still <3R. A signal is rejected if it
-  # exceeds EITHER cap. A weekly income limit waits for a pullback of a few
-  # %, not 15-25%; deeper than this is a historical zone, not an approach.
   default_max_pct: 15.0
   max_pct_to_entry:
-    weekly:   15.0
-    daily:    8.0
-    monthly:  25.0
+    weekly: 15.0
+    daily: 8.0
+    monthly: 25.0
     intraday: 4.0
-
 cot:
   lookback_weeks: 52
   upper_extreme: 80
   lower_extreme: 20
-
 valuation:
-  length: 10                          # default ROC ("cycle" period)
+  length: 10
   rescale_length: 100
   overvalued_threshold: 75
   undervalued_threshold: -75
-  # NOTE: the references field below is NOT consumed by run_scanner.py or goldtest.
-  # The scanner uses the hardcoded VALUATION_REFS dict keyed by asset_class.
-  # This field exists for documentation only; editing it has NO effect on scans.
-  # Phase 38 GAP-40: left in place for documentation, flagged explicitly as unused.
-  references_documentation_only: ["DX-Y.NYB", "GC=F", "ZB=F"]
-  # Per-symbol cycle (ROC) override -- Bernd's "30/10/13-day cycles" are
-  # just the Valuation indicator with different ROC periods (Hybrid AI
-  # 1:53:38). Phase 24: populated per the cheatsheet + course transcripts.
+  references_documentation_only:
+  - DX-Y.NYB
+  - GC=F
+  - ZB=F
   cycle_per_symbol:
-    # Mega-cap tech daily trend-following (HAI 0:59:34, Ch.117 CW41)
-    AAPL:  30
-    MSFT:  30
-    GOOG:  30
+    AAPL: 30
+    MSFT: 30
+    GOOG: 30
     GOOGL: 30
-    META:  30
-    AMZN:  30
-    NFLX:  30
-    NVDA:  30
-    TSLA:  30
-    # Equity index futures: 10-day for daily reads, 13-day for weekly end-of-bend.
-    # Phase 38 GAP-31 fix: YM=F daily should be 30 (trend-following, Ch17 [1:22:45]
-    # "30 here we get another setup... work a lot more accurate" + Cheatsheet
-    # "30 & 10-d-cycles trend following"). 13 is the weekly end-of-bend value only;
-    # applying it to daily scans gives the wrong ROC period. Set to 30 (preferred
-    # daily) as interim fix until timeframe-aware {daily:30, weekly:13} dict is
-    # implemented (GAP-14/GAP-15 deferred architecture).
-    NQ=F:  10
-    ES=F:  10
-    YM=F:  30          # DOW daily trend-following (Ch17 + Cheatsheet); was 13 (weekly only) -- Phase 38 fix
+    META: 30
+    AMZN: 30
+    NFLX: 30
+    NVDA: 30
+    TSLA: 30
+    NQ=F: 10
+    ES=F: 10
+    YM=F: 30
     RTY=F: 10
-    # Forex (10-day matches Pine Script default; documented for clarity)
-    6E=F:  10
-    6B=F:  10
-    6J=F:  10
-    6S=F:  10
+    6E=F: 10
+    6B=F: 10
+    6J=F: 10
+    6S=F: 10
     EURUSD=X: 10
     GBPUSD=X: 10
     USDJPY=X: 10
     USDCHF=X: 10
-    # Precious metals: Silver ROC=30 from CW11 Mar 2024 (frame_000841).
-    # Other PMs at 10 default (no frame evidence for different value).
-    # GC=F reverted 13 -> 10 (full-corpus indicator audit, 2026-07): the original
-    # 13 value came from a single Nov 2023 CW45 frame (Phase 41 chunk5). A
-    # dedicated re-check found 7 independent chapters spanning nearly the whole
-    # corpus timeline (Ch057/2025, Ch093 x2/Feb2024, Ch136/Nov2023, Ch140/Oct2023,
-    # Ch158/Mar2024, Ch161/Feb2024, Ch166/Feb2024) all showing Length=10 -- the
-    # single 13-sighting looks like the outlier, not the rule.
-    GC=F:  10
-    SI=F:  30   # Phase 41 chunk5 F-11/chunk4: CW11 frame_000841 label shows ROC=30
-    PL=F:  10
-    PA=F:  10
-    CL=F:  10
-    # Agricultural commodities: ROC=30 confirmed for ZS=F (CW05 frame_000809)
-    # and ZC=F (CW07 frame_001082). ZW=F not yet confirmed -- set 30 for consistency.
-    ZS=F:  30   # Phase 41 chunk5 F-12: CW05 Soybeans label shows ROC=30
-    ZC=F:  30   # Phase 41 chunk5 F-05: CW07 Corn label shows ROC=30
-    ZW=F:  30   # Wheat: same class as ZS/ZC, no direct frame confirmation but consistent
-    ZL=F:  30   # Soybean Oil: same class as ZS/ZC/ZW
-    CT=F:  30   # Cotton: commodities class, ROC=30 consistent with grains
-    KC=F:  30   # Coffee: commodities class (Phase 16 moved from soft_commodities)
-    CC=F:  30   # Cocoa: soft_commodities, ROC=30 consistent
-    SB=F:  30   # Sugar: soft_commodities, ROC=30 consistent
-    # NG=F has Valuation excluded entirely (cheatsheet "-") — listed for reference
-    # NG=F: 10  (commented; Valuation skipped via VALUATION_SKIP_SYMBOLS)
-    # Expanded equities (ROC=30 for all — trend-following per methodology)
-    AMD:   30
-    INTC:  30
-    QCOM:  30
-    AVGO:  30
-    MU:    30
-    AMAT:  30
-    TSM:   30
-    ORCL:  30
-    CRM:   30
-    ADBE:  30
-    JPM:   30
-    GS:    30
-    BAC:   30
-    MS:    30
-    V:     30
-    MA:    30
-    XOM:   30
-    CVX:   30
-    UNH:   30
-    JNJ:   30
-    LLY:   30
-    WMT:   30
-    COST:  30
-    DIS:   30
-    BA:    30
-    CAT:   30
-
+    GC=F: 10
+    SI=F: 30
+    PL=F: 10
+    PA=F: 10
+    CL=F: 10
+    ZS=F: 30
+    ZC=F: 30
+    ZW=F: 30
+    ZL=F: 30
+    CT=F: 30
+    KC=F: 30
+    CC=F: 30
+    SB=F: 30
+    AMD: 30
+    INTC: 30
+    QCOM: 30
+    AVGO: 30
+    MU: 30
+    AMAT: 30
+    TSM: 30
+    ORCL: 30
+    CRM: 30
+    ADBE: 30
+    JPM: 30
+    GS: 30
+    BAC: 30
+    MS: 30
+    V: 30
+    MA: 30
+    XOM: 30
+    CVX: 30
+    UNH: 30
+    JNJ: 30
+    LLY: 30
+    WMT: 30
+    COST: 30
+    DIS: 30
+    BA: 30
+    CAT: 30
 seasonality:
   lookback_years: 15
-  bias_lookahead_bars: 30  # Phase 28 frame-verified: Bernd verbatim "I just project 30 days in the future for me that's enough" (Practical Application 03.04.2024 frame_001496 shows label (5,30,FALSE,FALSE)); Pine Script Seasonality_OTC.txt default _future=30
-
+  bias_lookahead_bars: 30
 api:
-  host: "0.0.0.0"
+  host: 0.0.0.0
   port: 8000
-
-# C-104 (2026-08-27) -- where inside the zone the entry is placed.
-#   false = zone PROXIMAL edge (shipped behaviour since the beginning)
-#   true  = zone MIDPOINT, which is the E2 entry type
-# Measured against 38 position tools drawn by the traders themselves, on the
-# same symbol and date, error expressed in units of THEIR risk:
-#     proximal edge (shipped)   median 0.89R    more than 1R off: 18/38
-#     zone midpoint             median 0.31R    more than 1R off: 11/38
-# The E2 branch existed in BP_rules_engine but no caller ever passed the flag
-# and there was no key here, so it was unreachable. Default stays false until
-# the paired A/B on the 510-case corpus is in. Env override: BP_MIDPOINT_ENTRY=1
 entry:
   prefer_midpoint_entry: false

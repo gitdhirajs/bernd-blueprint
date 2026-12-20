@@ -964,6 +964,15 @@ class RulesEngine:
             'ltf': ltf
         }
 
+        # Keep the raw FX estimate separate from the votes used for the
+        # order and the monthly roadmap. Missing history is not neutrality.
+        if asset_class == 'forex':
+            signal['fx_seasonality_context'] = (
+                fund_bias['seasonality'] if fund_bias.get('seasonality_available', False)
+                else 'unavailable'
+            )
+            signal['bias_consensus'] = dict(biases, seasonality='neutral')
+
         # Monthly roadmap filter (HAI Mod 3 + FT monthly outlooks): tag the
         # signal with the timing-overlay forecast for the current month.
         # Counter-roadmap signals get a warning but aren't auto-rejected.
@@ -973,7 +982,7 @@ class RulesEngine:
                 asset=symbol,
                 asset_class=asset_class,
                 target_month=today,
-                seasonality_bias=fund_bias['seasonality'],
+                seasonality_bias=signal['bias_consensus']['seasonality'],
                 cot_bias=fund_bias['cot'],
                 cot_strength=fund_bias.get('cot_strength', 'normal'),
             )
@@ -2250,6 +2259,7 @@ class RulesEngine:
                 logger.warning(f"Valuation calculation failed: {e}")
 
         seas_bias = 'neutral'
+        seasonality_available = False
         if seasonal_df is not None and not seasonal_df.empty:
             try:
                 # Phase 16: Bitcoin only has ~4 years of history.
@@ -2284,6 +2294,7 @@ class RulesEngine:
                     seas_bias = self.seasonality.get_bias_multi(
                         multi, current_bin, timeframe='weekly', asset_class=asset_class
                     )
+                    seasonality_available = True
             except Exception as e:
                 logger.warning(f"Seasonality calculation failed: {e}")
 
@@ -2355,6 +2366,7 @@ class RulesEngine:
             'cot_cross': cot_cross,                # smart_vs_dumb, funds_vs_commercials, extreme_confluence
             'valuation': val_bias,
             'seasonality': seas_bias,
+            'seasonality_available': seasonality_available,
             'constituent': constituent_bias,       # Phase 24: equity-index constituent proxy
         }
 
@@ -2445,6 +2457,10 @@ class RulesEngine:
           - Secondary: Seasonality + Location demand zone
           - Tertiary: Seasonality bullish, Valuation not opposing, no downtrend
         """
+        # FX seasonality is display-only, including for direct replay callers.
+        # Neutralize before any overrides, tallies or directional gates.
+        if asset_class == 'forex':
+            biases = dict(biases, seasonality='neutral')
         val   = biases.get('valuation',   'neutral')
         trend = biases.get('trend',        'sideways')
         loc   = biases.get('location',     'neutral')

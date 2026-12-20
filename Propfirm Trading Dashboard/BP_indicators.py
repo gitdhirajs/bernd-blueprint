@@ -151,6 +151,23 @@ class COTIndex:
             mx = df[col].rolling(window=ext, min_periods=1).max()
             df[col + '_extreme'] = self._scale(df[col], mn, mx)
 
+        # Module 3, lesson 2 at 32m52s. The 120/-20 markers refer to
+        # actual three-year highs/lows. Keep 80/20 scoring on the ordinary
+        # index, never stretch the whole curve to the marker range.
+        for net, group in [('comm_net','commercials'), ('lspec_net','large_specs'),
+                           ('sspec_net','small_specs')]:
+            values = df[net]
+            window26 = values.rolling(26, min_periods=26)
+            lo, hi = window26.min(), window26.max()
+            reading = (values - lo) / (hi - lo).where(hi.ne(lo)) * 100
+            history = values.rolling(156, min_periods=156)
+            low, high = history.min(), history.max()
+            distinct = high.gt(low)
+            df[group+'_campus'] = reading.mask(distinct & values.eq(high), 120.0).mask(
+                distinct & values.eq(low), -20.0)
+            df[group+'_campus_index'] = reading
+            df[group+'_history_ready'] = distinct
+
         # ALL-TIME expanding extreme: normalize each week against all prior
         # history available up to that point (expanding window).
         #

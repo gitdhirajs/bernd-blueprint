@@ -1,0 +1,26 @@
+# $5k USD FundingPips Standard, Two Step, Phase 1, MT5 Swing and Swap Free.
+active_strategy: weekly
+prop_firm:
+  enabled: true
+  model: funding_swing
+  account_size: 5000
+  max_daily_loss_usd: 250
+  daily_loss_pct: 5
+  max_total_loss_usd: 500
+  profit_target_pct: 8
+  minimum_trading_days: 3
+  daily_reset_hour_utc: 22  # winter fallback; actual boundary uses New York DST
+  swap_free: true
+  swing: true
+  phase: 1
+risk:
+  account_balance: 5000
+  risk_per_trade_pct: 0.25
+  reduced_risk_pct: 0.125
+  max_risk_per_trade_pct: 0.25
+  max_daily_loss_pct: 5
+  max_total_loss_pct: 10
+  max_open_positions: 1
+  fixed_lot_mode: false
+  correlation_check_enabled: true
+  pending_order_max_age_days: {weekly: 14, daily: 5, monthly: 30, intraday: 2}

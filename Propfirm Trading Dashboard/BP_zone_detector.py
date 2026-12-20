@@ -591,8 +591,8 @@ class ZoneDetector:
 
         # Q3: Freshness -- proper Blueprint gradient (OTC 2025 lesson 6):
         #   never tested        = 10
-        #   wider area only     = 7   (wick touched distal, didn't pierce proximal)
-        #   preferred (body)    = 3   (price closed beyond proximal body extreme)
+        #   wider area only     = 7   (outer wick reached before the body)
+        #   preferred (body)    = 3   (body edge reached, even on a wick)
         #   consumed (2+)       = 0
         # P1 HARD GATE (Phase 6, Ch 184): >25% penetration into zone range = INVALIDATED.
         # Bernd: "the bottom zone is taking out because the zone was tested more than 25%".
@@ -786,7 +786,10 @@ class ZoneDetector:
             'is_fresh': is_fresh,
             'is_original': is_original,
             'is_flip': is_flip,
-            'retest_count': int(self._count_retests(df, zone, zone_type)),
+            'retest_count': int(retests),
+            'wider_only_touches': int(wider_hits),
+            'preferred_touches': int(preferred_hits),
+            'wider_proximal': float(base_slice.high.max() if zone_type == 'demand' else base_slice.low.min()),
             'base_candle_count': base_candles,
             'departure_score': round(departure_score, 2),
             'base_duration_score': round(base_dur_score, 2),
@@ -910,82 +913,30 @@ class ZoneDetector:
         return [z for z in zones if self.is_trade_usable(z)]
 
     def _count_retests(self, df: pd.DataFrame, zone: Dict, zone_type: str) -> int:
-        """Count how many times price has retested the zone since formation
-        (any touch into the wider proximal-distal range)."""
-        origin_idx = zone['leg_out_end']
-        if origin_idx >= len(df) - 1:
-            return 0
+        return sum(self._count_retests_split(df, zone, zone_type))
 
-        base_slice = df.iloc[zone['base_start']:zone['base_end'] + 1]
-        leg_out_slice = df.iloc[zone['leg_out_start']:zone['leg_out_end'] + 1]
-        if zone_type == 'demand':
-            proximal = max(base_slice[['open', 'close']].max(axis=1))
-            distal = min(base_slice['low'].min(), leg_out_slice['low'].min())
-        else:
-            proximal = min(base_slice[['open', 'close']].min(axis=1))
-            distal = max(base_slice['high'].max(), leg_out_slice['high'].max())
-
-        # Vectorized: avoids iterrows() tz-datetime hang
-        after_origin = df.iloc[origin_idx + 1:]
-        if zone_type == 'demand':
-            retests = int(((after_origin['low'] <= proximal) & (after_origin['low'] >= distal)).sum())
-        else:
-            retests = int(((after_origin['high'] >= proximal) & (after_origin['high'] <= distal)).sum())
-        return retests
-
-    def _count_retests_split(
-        self, df: pd.DataFrame, zone: Dict, zone_type: str
-    ) -> Tuple[int, int]:
-        """Distinguish wider vs preferred retests for Q3 freshness.
-
-        Per OTC 2025 lesson 6 (~0:16:41): a touch of the wider zone (the
-        wick-extreme distal up to the body-extreme proximal) is a softer
-        retest than a penetration past the proximal into the body-extreme
-        zone proper. We count them separately and let the caller score:
-            never tested  -> 10
-            wider only    -> 7
-            preferred hit -> 3
-            consumed      -> 0
-
-        Returns: (wider_retests, preferred_retests)
-        """
-        origin_idx = zone['leg_out_end']
-        if origin_idx >= len(df) - 1:
+    def _count_retests_split(self, df: pd.DataFrame, zone: Dict,
+                             zone_type: str) -> Tuple[int, int]:
+        '''Count wick-only vs preferred contacts after departure.
+        Boundaries are inclusive. Depth and invalidation are separate checks.
+        A candle wholly on the far side after a gap is not evidence of a fill.
+        '''
+        base = df.iloc[zone['base_start']:zone['base_end']+1]
+        leg = df.iloc[zone['leg_out_start']:zone['leg_out_end']+1]
+        after = df.iloc[zone['leg_out_end']+1:]
+        if base.empty or after.empty:
             return 0, 0
-
-        base_slice = df.iloc[zone['base_start']:zone['base_end'] + 1]
-        leg_out_slice = df.iloc[zone['leg_out_start']:zone['leg_out_end'] + 1]
-
         if zone_type == 'demand':
-            preferred = max(base_slice[['open', 'close']].max(axis=1))   # body-extreme high
-            wider     = min(base_slice['low'].min(), leg_out_slice['low'].min())  # wick distal
+            far = min(base.low.min(), leg.low.min())
+            overlap = after.high.ge(far) & after.low.le(base.high.max())
+            preferred = overlap & after.low.le(base[['open','close']].max().max())
+        elif zone_type == 'supply':
+            far = max(base.high.max(), leg.high.max())
+            overlap = after.low.le(far) & after.high.ge(base.low.min())
+            preferred = overlap & after.high.ge(base[['open','close']].min().min())
         else:
-            preferred = min(base_slice[['open', 'close']].min(axis=1))
-            wider     = max(base_slice['high'].max(), leg_out_slice['high'].max())
-
-        # Vectorized: avoids iterrows() tz-datetime hang
-        after = df.iloc[origin_idx + 1:]
-        wider_hits = 0
-        preferred_hits = 0
-        if zone_type == 'demand':
-            in_wider = (after['low'] <= preferred) & (after['low'] >= wider)
-            deep = in_wider & (after['low'] < preferred)
-            deep_pref = deep & (
-                (after['close'] < preferred) |
-                (after['low'] < (preferred - 0.25 * abs(preferred - wider)))
-            )
-            preferred_hits = int(deep_pref.sum())
-            wider_hits = int((in_wider & ~deep_pref).sum())
-        else:
-            in_wider = (after['high'] >= preferred) & (after['high'] <= wider)
-            deep = in_wider & (after['high'] > preferred)
-            deep_pref = deep & (
-                (after['close'] > preferred) |
-                (after['high'] > (preferred + 0.25 * abs(preferred - wider)))
-            )
-            preferred_hits = int(deep_pref.sum())
-            wider_hits = int((in_wider & ~deep_pref).sum())
-        return wider_hits, preferred_hits
+            raise ValueError('Expected supply or demand')
+        return int((overlap & ~preferred).sum()), int(preferred.sum())
 
     def rank_zones(self, zones: List[Dict], min_score: float = 5.0,
                    current_price: Optional[float] = None) -> List[Dict]:
