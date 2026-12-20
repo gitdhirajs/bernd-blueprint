@@ -1,0 +1,4 @@
+# Ubuntu host on UTC. Configure secrets outside this file.
+# Install one pair of jobs. Preserve the existing lock paths during upgrades.
+0 */4 * * * flock -n /home/ubuntu/azalyst-bernd/funding-swing-20261216/scan.lock /home/ubuntu/azalyst-bernd/venv/bin/python /home/ubuntu/azalyst-bernd/funding-swing-20261216/sessions.py >> /home/ubuntu/azalyst-bernd/funding-swing-20261216/scanner-cron.log 2>&1
+* * * * * flock -n /home/ubuntu/azalyst-bernd/funding-swing-20261216/touch.lock /home/ubuntu/azalyst-bernd/funding-swing-20261216/jobs.sh touch >> /home/ubuntu/azalyst-bernd/funding-swing-20261216/touch.log 2>&1
