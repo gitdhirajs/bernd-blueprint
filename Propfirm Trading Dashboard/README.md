@@ -1,6 +1,6 @@
 # FundingPips Swing · Oracle paper scanner
 
-Source snapshot from 20 December 2026 UTC. The release runs the Bernd weekly strategy across 41 symbols with daily entries. The four-hour interval controls scan starts. Completed hourly bars drive simulated fills and outcomes.
+I use this Oracle service to review 41 instruments against my implementation of the Bernd weekly strategy. I look for daily entries, keep existing paper positions and check whether each setup qualifies again when the data changes. The four-hour interval controls scan starts. Completed hourly bars drive simulated fills and outcomes.
 
 | Clock | Six daily starts, including weekends |
 | --- | --- |
